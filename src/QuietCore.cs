@@ -46,6 +46,8 @@ namespace VictusQuiet
         // Quiet curve: while a low speed runs, warmth raises the fans a little instead of handing the whole
         // machine back to the louder firmware control. Only these hard limits end low speed for temperature.
         public const int HandBackZone = 85, HandBackGpu = 78;
+        // Immediate hard limit without debounce for sudden severe heat.
+        public const int InstantHandBackZone = 90, InstantHandBackGpu = 82;
         // Starting (and renewing a five-minute round) needs a little margin below the hard limits.
         // Only temperature matters: load is shown in the panel but never blocks or ends a low speed.
         public const int StartZone = 82, StartGpu = 75;
@@ -95,6 +97,7 @@ namespace VictusQuiet
         readonly IRecoveryGuard recovery;
         readonly Func<double> seconds;
         double began, lastWrite, levelSince;
+        double hotSince = -1, curveRiseSince = -1;
         int thermalFloor;
         int autoResumeLevel;
         // Level actually written to the fans: TargetLevel, raised by the quiet curve when warm.
@@ -145,6 +148,7 @@ namespace VictusQuiet
                 TargetLevel = level; Level = write; thermalFloor = floor; Mode = CoolingMode.Quiet; Round = 1;
                 autoResumeLevel = boost ? 0 : level;
                 began = lastWrite = levelSince = seconds();
+                hotSince = -1; curveRiseSince = -1;
                 Status = boost
                     ? "加強散熱已送出，風扇將升到約 " + FanLevels.Rpm(level) + " RPM；不限時間。"
                     : write > level
@@ -216,8 +220,18 @@ namespace VictusQuiet
             if (!boost)
             {
                 double now = seconds();
+                // Severe temperature (>= 90C ACPI or >= 82C GPU) hands back immediately;
+                // borderline 85-89C ACPI / 78-81C GPU requires 4 seconds sustained to filter brief CPU turbo spikes.
+                if (Latest.ZoneC >= FanLevels.InstantHandBackZone || Latest.GpuC >= FanLevels.InstantHandBackGpu)
+                { hotSince = -1; Restore("溫度達 ACPI " + Latest.ZoneC.ToString("0") + "°C／GPU " + Latest.GpuC.ToString("0") + "°C（緊急上限），已立刻恢復自動散熱。", AutoQuiet); return; }
                 if (Latest.ZoneC >= FanLevels.HandBackZone || Latest.GpuC >= FanLevels.HandBackGpu)
-                { Restore("溫度達 ACPI " + Latest.ZoneC.ToString("0") + "°C／GPU " + Latest.GpuC.ToString("0") + "°C（上限 " + FanLevels.HandBackZone + "／" + FanLevels.HandBackGpu + "°C），已恢復自動散熱。", AutoQuiet); return; }
+                {
+                    if (hotSince < 0) hotSince = now;
+                    if (now - hotSince >= 4)
+                    { hotSince = -1; Restore("溫度持續達 ACPI " + Latest.ZoneC.ToString("0") + "°C／GPU " + Latest.GpuC.ToString("0") + "°C（上限 " + FanLevels.HandBackZone + "／" + FanLevels.HandBackGpu + "°C），已恢復自動散熱。", AutoQuiet); return; }
+                }
+                else { hotSince = -1; }
+
                 if (now - began >= FanLevels.LowSpeedSeconds)
                 {
                     // End of a five-minute round: keep going only if the start conditions still hold.
@@ -233,10 +247,19 @@ namespace VictusQuiet
                     catch (Exception) { Restore("續轉失敗，已恢復自動散熱。"); }
                     return;
                 }
-                // Quiet curve with 3°C hysteresis: rise at once, come down only when clearly cooler.
+                // Quiet curve with 6-second rise debounce (filters brief web-browsing CPU spikes) and 3°C cool-down hysteresis.
                 int rising = FanLevels.CurveFloor(Latest.ZoneC, Latest.GpuC, Preset);
-                if (rising >= thermalFloor) thermalFloor = rising;
-                else thermalFloor = Math.Min(thermalFloor, FanLevels.CurveFloor(Latest.ZoneC + 3, Latest.GpuC + 3, Preset));
+                if (rising > thermalFloor)
+                {
+                    if (curveRiseSince < 0) curveRiseSince = now;
+                    if (now - curveRiseSince >= 6) { thermalFloor = rising; curveRiseSince = -1; }
+                }
+                else
+                {
+                    curveRiseSince = -1;
+                    if (rising < thermalFloor)
+                        thermalFloor = Math.Min(thermalFloor, FanLevels.CurveFloor(Latest.ZoneC + 3, Latest.GpuC + 3, Preset));
+                }
                 int want = Math.Min(FanLevels.LowCeiling, Math.Max(TargetLevel, thermalFloor));
                 if (want != Level)
                 {

@@ -44,7 +44,7 @@ namespace VictusQuiet
                     if (eq <= 0 || line.StartsWith("#")) continue;
                     string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
                     int n;
-                    if (k == "SelectedLevel" && Int32.TryParse(v, out n) && n >= FanLevels.Minimum && n <= FanLevels.Maximum) s.SelectedLevel = n;
+                    if (k == "SelectedLevel" && Int32.TryParse(v, out n) && n >= FanLevels.Minimum && n <= FanLevels.LowCeiling) s.SelectedLevel = n;
                     else if (k == "Preset" && Int32.TryParse(v, out n) && n >= 0 && n <= 2) s.Preset = (CurvePreset)n;
                     else if (k == "AutoQuiet") s.AutoQuiet = v == "1" || String.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
                     else if (k == "CloseToTray") s.CloseToTray = v == "1" || String.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
@@ -948,7 +948,7 @@ namespace VictusQuiet
                     BeginInvoke(new Action(async delegate
                     {
                         if (session.Mode == CoolingMode.Quiet) await Run(delegate { session.Restore("快捷鍵切換：已恢復原廠自動散熱。"); });
-                        else await Run(delegate { session.Enable(selectedLevel); });
+                        else await Run(delegate { session.Enable(Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, settings.SelectedLevel))); });
                     }));
                 }
                 else if (id == HOTKEY_BRIGHT_UP || id == HOTKEY_BRIGHT_DOWN)
@@ -1238,9 +1238,10 @@ namespace VictusQuiet
                     guard=new ProcessRecoveryGuard();
                     session=new QuietSession(device,guard,()=>HpQuietDevice.Seconds) { AutoQuiet = settings.AutoQuiet, Preset = settings.Preset };
                     session.Poll();
+                    int startupLevel = Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, settings.SelectedLevel));
                     if(session.Latest!=null && session.Latest.Valid && FanLevels.LowSpeedBlocker(session.Latest)==null)
                     {
-                        try { session.Enable(selectedLevel); } catch(Exception) { }
+                        try { session.Enable(startupLevel); } catch(Exception) { }
                     }
                 });
                 timer.Start();
@@ -1301,9 +1302,10 @@ namespace VictusQuiet
                 await Run(delegate
                 {
                     session.Poll();
+                    int resumeLevel = Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, settings.SelectedLevel));
                     if (settings.AutoQuiet && session.Latest != null && session.Latest.Valid && FanLevels.LowSpeedBlocker(session.Latest) == null)
                     {
-                        try { session.Enable(selectedLevel); } catch (Exception) { }
+                        try { session.Enable(resumeLevel); } catch (Exception) { }
                     }
                 }, false);
                 timer.Start();
@@ -1421,10 +1423,16 @@ namespace VictusQuiet
             row.Controls.Add(new Label{Text=text,Location=new Point(30,4),Size=new Size(380,24),ForeColor=Ink,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Ui.TextFont,9.5f)});
             return row;
         }
+        void SaveLowSpeedPreference(int level)
+        {
+            if (FanLevels.IsBoost(level)) return;
+            settings.SelectedLevel = Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, level));
+            if (!preview) settings.Save();
+        }
         Button LevelButton(string text,int level,ButtonKind kind,string glyph)
         {
             DashboardButton button=new DashboardButton{Kind=kind,Text=text,Glyph=glyph,Font=new Font(Ui.TextFont,10.5f,kind==ButtonKind.Primary?FontStyle.Bold:FontStyle.Regular),Dock=DockStyle.Fill,Margin=Padding.Empty,Tag=level};quietButtons.Add(button);
-            button.Click+=async delegate{selectedLevel=level;if(speedSlider!=null)speedSlider.Value=level;settings.SelectedLevel=level;if(!preview)settings.Save();if(session!=null)await Run(delegate{session.Enable(level);});};return button;
+            button.Click+=async delegate{selectedLevel=level;if(speedSlider!=null)speedSlider.Value=level;SaveLowSpeedPreference(level);if(session!=null)await Run(delegate{session.Enable(level);});};return button;
         }
         Panel SpeedTile()
         {
@@ -1439,7 +1447,7 @@ namespace VictusQuiet
             valueRow.Controls.Add(speedValue); valueRow.Controls.Add(speedZone);
             speedSlider=new ValueSlider{Dock=DockStyle.Top,Minimum=FanLevels.Minimum,Maximum=FanLevels.Maximum,Step=1,Marker=FanLevels.BoostFrom,FillColor=Accent};
             speedSlider.Value=selectedLevel;
-            speedSlider.ValueChanged+=delegate{selectedLevel=speedSlider.Value;settings.SelectedLevel=selectedLevel;if(!preview)settings.Save();UpdateView(false);};
+            speedSlider.ValueChanged+=delegate{selectedLevel=speedSlider.Value;SaveLowSpeedPreference(selectedLevel);UpdateView(false);};
             Panel gap=new Panel{Dock=DockStyle.Top,Height=4};
             TableLayoutPanel presets=Grid(5); presets.Dock=DockStyle.Top; presets.Height=32;
             int[] levels={18,25,33,42,50};
@@ -1447,12 +1455,12 @@ namespace VictusQuiet
             {
                 int level=levels[i];
                 DashboardButton preset=new DashboardButton{Kind=ButtonKind.Secondary,Text=FanLevels.Rpm(level).ToString(),Font=new Font(Ui.TextFont,9.5f),Dock=DockStyle.Fill,Margin=new Padding(i==0?0:3,0,i==4?0:3,0)};
-                preset.Click+=delegate{speedSlider.Value=level;selectedLevel=level;settings.SelectedLevel=level;if(!preview)settings.Save();UpdateView(false);};
+                preset.Click+=delegate{speedSlider.Value=level;selectedLevel=level;SaveLowSpeedPreference(level);UpdateView(false);};
                 presets.Controls.Add(preset,i,0);
             }
             speedNote=new Label{Dock=DockStyle.Fill,ForeColor=Muted,Font=new Font(Ui.TextFont,8.8f),Padding=new Padding(0,6,0,0)};
             applySpeed=new DashboardButton{Kind=ButtonKind.Primary,Text="套用",Glyph="",Font=new Font(Ui.TextFont,10.5f,FontStyle.Bold),Dock=DockStyle.Bottom,Height=38};
-            applySpeed.Click+=async delegate{int level=selectedLevel;settings.SelectedLevel=level;if(!preview)settings.Save();if(session!=null)await Run(delegate{session.Enable(level);});};
+            applySpeed.Click+=async delegate{int level=selectedLevel;SaveLowSpeedPreference(level);if(session!=null)await Run(delegate{session.Enable(level);});};
             card.Controls.Add(speedNote);card.Controls.Add(applySpeed);card.Controls.Add(presets);card.Controls.Add(gap);card.Controls.Add(speedSlider);card.Controls.Add(valueRow);card.Controls.Add(head);
             return card;
         }
