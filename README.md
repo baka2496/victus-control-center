@@ -1,20 +1,36 @@
-# Victus Control Center
+# Victus Control Center（HP Victus 筆電風扇與亮度控制中心）
 
-針對特定 HP Victus 筆電製作的 Windows 桌面控制中心：可在 1800～5000 RPM 之間手動設定風扇轉速、搭配智慧安靜曲線與系統匣背景常駐，並提供內建／外接螢幕亮度同步調整。
+![Windows 11](https://img.shields.io/badge/Windows-11_x64-0078D6?logo=windows&logoColor=white)
+![C# WinForms](https://img.shields.io/badge/C%23-.NET_Framework_4.8-512BD4)
+![Model](https://img.shields.io/badge/機型限定-HP_Victus_88F8_%2F_BIOS_F.25-F59E0B)
+![License](https://img.shields.io/badge/License-MIT-10B981)
 
-> 原名 Victus Fan Control Panel（`victus-fan-control-panel`），v0.2 加入螢幕亮度後改名；舊網址會自動轉到這裡。執行檔名稱仍為 `VictusControlPanel.exe`。
-
-**實驗性、機型限定工具。** 目前只允許主機板 **88F8／BIOS F.25** 啟用風扇控制（螢幕亮度不限機型）。已實測的配置為 HP Victus 16-d0xxx、Intel Core i5-11400H、NVIDIA RTX 3060 Laptop GPU；不代表其他同系列配置均已驗證。這不是 HP 官方軟體。
+> **解決 HP Victus 筆電日常輕載時風扇忽大忽小吵人的痛點：在 1800～5000 RPM 之間手動控速或套用 3 種智慧安靜曲線，高溫或睡眠時自動交回原廠散熱保護，並整合內外接螢幕亮度同步與系統匣背景守護。**
 
 [下載最新版本](https://github.com/baka2496/victus-control-center/releases/latest) · [回報問題](https://github.com/baka2496/victus-control-center/issues) · [MIT 授權](LICENSE)
 
-![控制中心：範例讀值預覽](docs/control-panel.png)
+> **實驗性、機型限定工具**：目前僅允許主機板 **88F8／BIOS F.25** 啟用風扇控制（螢幕亮度調整不限機型），已實測配置為 HP Victus 16-d0xxx（i5-11400H + RTX 3060 Laptop）。非 HP 官方軟體。  
+> 原名 Victus Fan Control Panel（`victus-fan-control-panel`），v0.2 加入螢幕亮度控制後更名，執行檔名稱仍為 `VictusControlPanel.exe`。
 
-![手動轉速与智慧安靜曲線預覽](docs/fan-speed.png)
+## 實機介面預覽（範例讀值，未觸發實際硬體控制）
 
-![螢幕亮度：範例螢幕預覽](docs/brightness.png)
+| 即時總覽與雙軸溫轉趨勢圖 | 手動轉速與 3 種視覺化智慧安靜曲線 |
+| :---: | :---: |
+| ![控制中心：範例讀值預覽](docs/control-panel.png) | ![手動轉速與智慧安靜曲線預覽](docs/fan-speed.png) |
+| **內建（WMI）＋外接（DDC/CI）螢幕亮度同步** | **右下角系統匣常駐選單（即時顯示溫度與模式）** |
+| ![螢幕亮度：範例螢幕預覽](docs/brightness.png) | ![系統匣右鍵選單預覽](docs/tray-menu.png) |
 
-*畫面使用範例讀值與範例螢幕，未執行硬體控制。*
+## 安全溫控與降溫自動接管流程
+
+```mermaid
+stateDiagram-v2
+    [*] --> 安靜守護: 啟動（ACPI < 82°C 且 GPU < 75°C）
+    安靜守護 --> 智慧階梯調速: 等效溫度升高（2200 → 3200 RPM，降溫 3°C 才降檔）
+    智慧階梯調速 --> 安靜守護: 降溫穩定
+    安靜守護 --> 原廠自動散熱: ACPI ≥ 85°C / GPU ≥ 78°C / 睡眠 / 異常
+    智慧階梯調速 --> 原廠自動散熱: 達硬性上限或睡眠
+    原廠自動散熱 --> 安靜守護: 降溫至 ACPI ≤ 72°C 且 GPU ≤ 67°C（自動接管）
+```
 
 ## 功能
 
