@@ -89,8 +89,8 @@ namespace VictusQuiet
         }
         void WritePositiveLevel(int level)
         {
-            // Only positive levels between quiet (1800 RPM) and the emergency level (5000 RPM); never stop or 1 RPM.
-            if (level < FanLevels.Minimum || level > FanLevels.Maximum) throw new InvalidOperationException("未開放此轉速等級。");
+            // Only positive levels between quiet (1800 RPM) and full speed, which the emergency also uses; never stop or 1 RPM.
+            if (!FanLevels.Writable(level)) throw new InvalidOperationException("未開放此轉速等級。");
             byte[] values = new byte[128]; values[0] = values[1] = (byte)level;
             Call(0x10, new byte[4], 4); // Deliberate manual-state keepalive, never used by read-only polling.
             Call(0x2E, values, 0);
@@ -117,7 +117,7 @@ namespace VictusQuiet
         public void EmergencyHighCooling()
         {
             Call(0x1A, new byte[] { 255, 0, 0, 0 }, 0);
-            WritePositiveLevel(50);
+            WritePositiveLevel(FanLevels.FullSpeed);
             Call(0x27, new byte[] { 1 }, 0);
         }
         double ReadCpu()

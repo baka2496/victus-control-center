@@ -13,7 +13,7 @@ sealed class FakeFans : IQuietDevice
     public volatile FanSample Sample = new FanSample(54, 47, 10, 8, 18, 18);
     public volatile int Level, Delay;
     public FanSample Read() { if (Delay > 0) Thread.Sleep(Delay); return Sample; }
-    public void ApplyLevel(int level) { Level = level; Sample = new FanSample(Sample.ZoneC, Sample.GpuC, 10, 8, level, level); }
+    public void ApplyLevel(int level) { Level = level; int real = Math.Min(level, 47); Sample = new FanSample(Sample.ZoneC, Sample.GpuC, 10, 8, real, real); }
     public void RestoreAutomatic() { Level = 0; }
     public void Dispose() { }
 }
@@ -34,11 +34,14 @@ static class UiTests
     static string scene = "";
 
     static void Problem(string what) { problems.Add("[" + scene + "] " + what); }
+    // The fans never run at 5000 RPM; nothing may promise more than the 4700 they really reach.
+    static bool TooFast(string text) { return Regex.IsMatch(text, "(?<!\\d)(4[89]|[5-9]\\d)\\d\\d(?!\\d)"); }
     static void CheckWords(string text)
     {
         if (String.IsNullOrEmpty(text)) return;
         texts++; string word = Words.Jargon(text);
         if (word != null) Problem("engineering word \"" + word + "\" in: " + text);
+        if (TooFast(text)) Problem("a speed the fans cannot reach: " + text);
     }
     static void CheckContrast(Color text, Color back, string where)
     {
@@ -125,8 +128,11 @@ static class UiTests
                 if (!wholeFile && !Regex.IsMatch(match.Value, "[\\u4e00-\\u9fff]")) continue;
                 literals++; string word = Words.Jargon(match.Value);
                 if (word != null) Problem("engineering word \"" + word + "\" in " + match.Value);
+                if (TooFast(match.Value)) Problem("a speed the fans cannot reach in " + match.Value);
             }
         }
+        string readme = Path.Combine(folder, "..\\README.md"); scene = "README.md";
+        if (File.Exists(readme)) foreach (Match match in Regex.Matches(File.ReadAllText(readme), "(4[89]|[5-9]\\d)\\d\\d\\s*(RPM|轉)")) Problem("a speed the fans cannot reach: " + match.Value);
     }
     static void CheckPalette()
     {
@@ -139,6 +145,7 @@ static class UiTests
         // The rule itself must catch the old grey that was too faint.
         if (Ui.Contrast(Color.FromArgb(88, 104, 126), Ui.Surface) >= MinimumContrast) Problem("the contrast formula no longer rejects the old faint grey");
         if (Words.Jargon("ACPI 熱區 58°C") == null || Words.Jargon("請打開「DDC/CI」") != null) Problem("the jargon rule is broken");
+        if (!TooFast("約 5000 轉") || !TooFast("4800") || TooFast("約 4700 轉") || TooFast("1800～4700")) Problem("the top speed rule is broken");
     }
 
     static T Field<T>(object owner, string name) { return (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner); }
@@ -165,7 +172,7 @@ static class UiTests
             poll(); poll();
             Expect(quiet.Selected && headline.Text == "現在很安靜，溫度正常", "a cool start must show the quiet sentence, got: " + headline.Text);
             boost.PerformClick(); settle();
-            Expect(fans.Level == 50 && boost.Selected && !quiet.Selected, "clicking the strong card must run 5000 RPM");
+            Expect(fans.Level == 50 && boost.Selected && !quiet.Selected, "clicking the strong card must order full speed");
             automatic.PerformClick(); settle(); for (int i = 0; i < 5; i++) poll();
             Expect(fans.Level == 0 && automatic.Selected && !quiet.Selected, "clicking automatic must stay automatic after the next polls");
             fans.Delay = 300; startPoll(); quiet.PerformClick(); fans.Delay = 0; settle();

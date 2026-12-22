@@ -17,7 +17,7 @@ namespace VictusQuiet
     public interface IQuietDevice : IDisposable
     {
         FanSample Read();
-        // Level is in BIOS units of about 100 RPM; only FanLevels.Minimum..Maximum are accepted.
+        // Level is in BIOS units of about 100 RPM; only levels that pass FanLevels.Writable are accepted.
         void ApplyLevel(int level);
         void RestoreAutomatic();
     }
@@ -35,7 +35,13 @@ namespace VictusQuiet
 
     public static class FanLevels
     {
-        public const int Minimum = 18, Maximum = 50, Quiet = 18;
+        // The fastest choice is what these fans really reach. Every settled boost in the user's log
+        // (2026-11-21 to 2026-12-23) ran at 4500-4800 RPM, usually 4600/4700, although 5000 was ordered.
+        public const int Minimum = 18, Maximum = 47, Quiet = 18;
+        // The order for full speed stays what it always was, so strong cooling is not weakened.
+        public const int FullSpeed = 50;
+        public static int Order(int level) { return level >= Maximum ? FullSpeed : level; }
+        public static bool Writable(int order) { return order >= Minimum && order <= FullSpeed; }
         // At or above this level the fans run faster than the firmware's hand-off speed: no temperature,
         // load or time limits apply, because the change can only add cooling.
         public const int BoostFrom = 33;
@@ -171,7 +177,7 @@ namespace VictusQuiet
                 recovery.Arm(boost ? 0 : FanLevels.LowSpeedSeconds + 7);
                 int floor = boost ? 0 : FanLevels.CurveFloor(Latest.ZoneC, Latest.GpuC, Preset);
                 int write = boost ? level : Math.Min(FanLevels.LowCeiling, Math.Max(level, floor));
-                device.ApplyLevel(write);
+                device.ApplyLevel(FanLevels.Order(write));
                 TargetLevel = level; Level = write; thermalFloor = floor; Mode = CoolingMode.Quiet; Round = 1;
                 autoResumeLevel = boost ? 0 : level; StayAutomatic = false;
                 began = lastWrite = levelSince = lastPulse = seconds();
@@ -305,7 +311,7 @@ namespace VictusQuiet
                     try
                     {
                         recovery.Arm(FanLevels.LowSpeedSeconds + 7);
-                        device.ApplyLevel(Level);
+                        device.ApplyLevel(FanLevels.Order(Level));
                         began = lastWrite = lastPulse = now; Round++;
                     }
                     catch (Exception) { Restore("風扇設定沒有成功，已交回筆電自動管理。"); }
@@ -317,7 +323,7 @@ namespace VictusQuiet
                 {
                     try
                     {
-                        device.ApplyLevel(want);
+                        device.ApplyLevel(FanLevels.Order(want));
                         string why = want <= Level ? "已降溫，風扇降回約 "
                             : (topRiseSince >= 0 ? "溫度升高（" : "這陣子偏熱（現在") + Words.Temperatures(Latest) + "），風扇稍微加快到約 ";
                         Level = want; levelSince = lastWrite = now;
@@ -332,7 +338,7 @@ namespace VictusQuiet
             { Restore("風扇沒有加快到設定的轉速，已交回筆電自動管理。"); return; }
             try
             {
-                if (seconds() - lastWrite >= 30) { device.ApplyLevel(Level); lastWrite = seconds(); }
+                if (seconds() - lastWrite >= 30) { device.ApplyLevel(FanLevels.Order(Level)); lastWrite = seconds(); }
                 recovery.Pulse(); lastPulse = seconds();
             }
             catch (Exception) { Restore("風扇控制中斷，已交回筆電自動管理。"); }

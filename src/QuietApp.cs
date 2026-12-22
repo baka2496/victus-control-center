@@ -65,7 +65,7 @@ namespace VictusQuiet
                 }
             }
         }
-        // Short real-hardware check of adjustable speeds: 4200 and 5000 RPM always (they only add cooling),
+        // Short real-hardware check of adjustable speeds: 4200 RPM and full speed always (they only add cooling),
         // 2500 RPM only when cool and idle. Restores automatic cooling at the end in every case.
         static int VerifyLevels(string path)
         {
@@ -84,7 +84,7 @@ namespace VictusQuiet
                         Thread.Sleep(2000); session.Poll();
                         FanSample start = session.Latest;
                         log.WriteLine("Start fans=" + (start == null ? "unknown" : start.Fan1 + "/" + start.Fan2) + " zone=" + (start == null ? "?" : start.ZoneC.ToString("0.0")) + " gpu=" + (start == null ? "?" : start.GpuC.ToString("0")));
-                        List<int> levels = new List<int> { 42, 50 };
+                        List<int> levels = new List<int> { 42, FanLevels.Maximum };
                         if (FanLevels.LowSpeedBlocker(start) == null) levels.Add(25); else log.WriteLine("SKIP 2500 RPM: " + FanLevels.LowSpeedBlocker(start));
                         foreach (int level in levels)
                         {
