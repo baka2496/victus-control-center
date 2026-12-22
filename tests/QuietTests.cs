@@ -243,9 +243,25 @@ static class QuietTests
             // Adjustable speed.
             device = new FirmwareSimulator();
             session = new QuietSession(device, new RecoverySimulator(), () => 0);
-            MustReject(() => session.Enable(17)); MustReject(() => session.Enable(51)); MustReject(() => session.Enable(0));
+            MustReject(() => session.Enable(17)); MustReject(() => session.Enable(48)); MustReject(() => session.Enable(51)); MustReject(() => session.Enable(0));
             if (device.QuietApplied || session.NeedsRecovery) throw new Exception("Out-of-range levels must never be written");
-            Console.WriteLine("PASS: levels outside 1800-5000 RPM are refused before any write");
+            Console.WriteLine("PASS: levels outside 1800-4700 RPM are refused before any write");
+
+            // Real readings from the log: full speed settles at 4500-4800 RPM. On 2026-11-22 and 2026-12-11 strong cooling
+            // was cancelled at 4600/4400 because the program waited for 5000.
+            clock = 0; device = new FirmwareSimulator(); device.Sample = new FanSample(69, 39, 36, 0, 20, 21);
+            session = new QuietSession(device, new RecoverySimulator(), () => clock);
+            session.Enable(FanLevels.Maximum);
+            if (device.AppliedLevel != 50) throw new Exception("Strong cooling must still order full speed");
+            if (!session.Status.Contains("4700") || session.Status.Contains("5000")) throw new Exception("The message must give the speed the fans really reach");
+            device.Sample = new FanSample(69, 39, 36, 0, 46, 44); clock = 17; session.Poll();
+            if (session.Mode != CoolingMode.Quiet) throw new Exception("4600/4400 RPM is full speed and must not cancel strong cooling");
+            clock = 60; session.Poll();
+            if (device.Writes.Count < 2 || device.Writes.Exists(w => w != 50)) throw new Exception("The regular repeat must keep ordering full speed");
+            device.Sample = new FanSample(69, 39, 36, 0, 46, 41); clock = 62; session.Poll();
+            if (session.NeedsRecovery) throw new Exception("A fan that stays well below full speed must still hand back");
+            if (!FanLevels.Writable(FanLevels.FullSpeed) || FanLevels.Writable(51) || FanLevels.Writable(17) || FanLevels.Writable(0)) throw new Exception("The emergency needs full speed, and nothing outside the range may be written");
+            Console.WriteLine("PASS: strong cooling says 4700, still orders full speed and is not cancelled at 4600/4400");
 
             device = new FirmwareSimulator(); device.Sample = new FanSample(83, 56, 38, 2, 28, 31);
             session = new QuietSession(device, new RecoverySimulator(), () => 0);
@@ -285,12 +301,12 @@ static class QuietTests
             clock = 0; device = new FirmwareSimulator(); device.Sample = new FanSample(54, 47, 10, 8, 18, 18);
             recovery = new RecoverySimulator();
             session = new QuietSession(device, recovery, () => clock);
-            session.Enable(18); clock = 100; device.Sample = new FanSample(54, 47, 10, 8, 50, 50);
-            session.Enable(50);
+            session.Enable(18); clock = 100; device.Sample = new FanSample(54, 47, 10, 8, 46, 47);
+            session.Enable(FanLevels.Maximum);
             if (device.AppliedLevel != 50 || recovery.Limit != 0 || !session.NeedsRecovery) throw new Exception("Switching level must keep one session and drop the limit");
             clock = 500; session.Poll();
             if (session.Mode != CoolingMode.Quiet) throw new Exception("Switched boost must not inherit the old timer");
-            Console.WriteLine("PASS: switching from quiet to 5000 RPM keeps one session");
+            Console.WriteLine("PASS: switching from quiet to full speed keeps one session");
 
             clock = 0; device = new FirmwareSimulator(); device.Sample = new FanSample(54, 47, 10, 8, 30, 30);
             session = new QuietSession(device, new RecoverySimulator(), () => clock);
@@ -332,7 +348,7 @@ static class QuietTests
             // The home page sentence for every mode, temperature and fan speed: plain words, short, never empty.
             int sentences = 0; System.Collections.Generic.HashSet<string> headlines = new System.Collections.Generic.HashSet<string>();
             foreach (double z in new double[] { 45, 65, 72, 81, 86, 95 }) foreach (double g in new double[] { 40, 66, 74, 80 }) foreach (int fan in new[] { 0, 18, 26, 32, 40, 50 })
-                foreach (CoolingMode mode in new[] { CoolingMode.Automatic, CoolingMode.Quiet, CoolingMode.RecoveryFailed }) foreach (int target in new[] { 18, 25, 42, 50 }) foreach (bool waiting in new[] { false, true })
+                foreach (CoolingMode mode in new[] { CoolingMode.Automatic, CoolingMode.Quiet, CoolingMode.RecoveryFailed }) foreach (int target in new[] { 18, 25, 42, FanLevels.Maximum }) foreach (bool waiting in new[] { false, true })
                 {
                     FanSample s = new FanSample(z, g, 10, 8, fan, fan);
                     int running = FanLevels.IsBoost(target) ? target : Math.Max(target, FanLevels.CurveFloor(z, g));

@@ -1616,7 +1616,7 @@ namespace VictusQuiet
             speedSlider.ValueChanged+=delegate{selectedLevel=speedSlider.Value;SaveLowSpeedPreference(selectedLevel);UpdateView(false);};
             Panel gap=new Panel{Dock=DockStyle.Top,Height=4};
             TableLayoutPanel presets=Grid(5); presets.Dock=DockStyle.Top; presets.Height=32;
-            int[] levels={18,25,33,42,50};
+            int[] levels={FanLevels.Quiet,25,FanLevels.BoostFrom,42,FanLevels.Maximum};
             for(int i=0;i<5;i++)
             {
                 int level=levels[i];
