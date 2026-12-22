@@ -1296,7 +1296,7 @@ namespace VictusQuiet
             rulesCard.Controls.Add(toggleBox);
 
             string[] restore={"主機達 "+FanLevels.HandBackZone+"°C，或顯示卡達 "+FanLevels.HandBackGpu+"°C","讀不到溫度或風扇資料","每 5 分鐘確認時仍太熱（"+FanLevels.StartZone+"°C／"+FanLevels.StartGpu+"°C）","電腦睡眠前（醒來後會接著用）","你選「自動」，或結束程式"};
-            Label backup=new Label { Dock=DockStyle.Top,Height=74,ForeColor=Muted,Text="還沒到上限時，風扇只會稍微加快（2200～3200 轉），降溫後自己慢下來。因為太熱交回筆電後，主機降到 "+FanLevels.ResumeZone+"°C、顯示卡降到 "+FanLevels.ResumeGpu+"°C 以下就會回到安靜。",TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Ui.TextFont,9.5f) };
+            Label backup=new Label { Dock=DockStyle.Top,Height=74,ForeColor=Muted,Text="還沒到上限時，風扇看最近一分半鐘的平均溫度稍微加快（2200～3200 轉），降溫滿一分鐘才慢下來。因為太熱交回筆電後，主機降到 "+FanLevels.ResumeZone+"°C、顯示卡降到 "+FanLevels.ResumeGpu+"°C 以下就會回到安靜。",TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Ui.TextFont,9.5f) };
             rulesCard.Controls.Add(backup);
             for(int i=restore.Length-1;i>=0;i--) rulesCard.Controls.Add(RuleRow(restore[i]));
             rulesCard.Controls.Add(CardTitle("\uEA18","什麼時候會把風扇交回筆電"));
@@ -1780,7 +1780,7 @@ namespace VictusQuiet
             int[] steps = FanLevels.CurveThresholds(settings.Preset);
             if(!connected)speedNote.Text="先按右上角的「允許控制風扇」，才能改轉速。";
             else if(blocker!=null){speedNote.Text=blocker+"現在可以選 "+FanLevels.Rpm(FanLevels.BoostFrom)+" 轉以上。";speedNote.ForeColor=Ui.Warn;}
-            else speedNote.Text=boost?"聲音比較大，會一直維持這個轉速。結束程式時風扇交回筆電。":steps[0]+"°C 起會稍微加快；到 "+FanLevels.HandBackZone+"°C 才先交給筆電散熱，降溫後自己回到安靜。";
+            else speedNote.Text=boost?"聲音比較大，會一直維持這個轉速。結束程式時風扇交回筆電。":"平均 "+steps[0]+"°C 起會稍微加快；到 "+FanLevels.HandBackZone+"°C 才先交給筆電散熱，降溫後自己回到安靜。";
             bool active=manual && level==selectedLevel;
             applySpeed.Text=active?"使用中："+Words.Rpm(selectedLevel):"套用 "+Words.Rpm(selectedLevel);
             applySpeed.Enabled=CanApply(selectedLevel,data,state,level,connected);

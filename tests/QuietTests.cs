@@ -9,7 +9,8 @@ sealed class FirmwareSimulator : IQuietDevice
     public bool FailRead;
     public bool FailRestore;
     public FanSample Read() { if (FailRead) throw new Exception("Sensor unavailable"); return Sample; }
-    public void ApplyLevel(int level) { QuietApplied = true; AppliedLevel = level; }
+    public readonly System.Collections.Generic.List<int> Writes = new System.Collections.Generic.List<int>();
+    public void ApplyLevel(int level) { QuietApplied = true; AppliedLevel = level; Writes.Add(level); }
     public void RestoreAutomatic() { if (FailRestore) throw new Exception("Firmware refused restoration"); QuietApplied = false; AppliedLevel = 0; }
     public void Dispose() { }
 }
@@ -29,6 +30,15 @@ static class QuietTests
     {
         try { action(); } catch (InvalidOperationException) { return; }
         throw new Exception("Expected a refusal");
+    }
+    // Holds one temperature for some seconds, polling every 2 seconds like the panel, with fans that follow orders.
+    static void Feed(QuietSession session, FirmwareSimulator device, ref double clock, double zone, double seconds)
+    {
+        for (double end = clock + seconds; clock < end; )
+        {
+            clock += 2; int fan = Math.Max(FanLevels.Minimum, device.AppliedLevel);
+            device.Sample = new FanSample(zone, 47, 10, 8, fan, fan); session.Poll();
+        }
     }
     static int Main()
     {
@@ -73,23 +83,58 @@ static class QuietTests
             device = new FirmwareSimulator();
             session = new QuietSession(device, new RecoverySimulator(), () => clock);
             session.Enable();
-            clock = 30; device.Sample = new FanSample(66, 47, 10, 8, 18, 18); session.Poll();
-            if (device.AppliedLevel != 18) throw new Exception("Brief warmth spike must wait 6 seconds before stepping up");
-            clock = 36; session.Poll();
-            if (!session.NeedsRecovery || device.AppliedLevel != 22 || session.Level != 22) throw new Exception("Sustained warmth must raise the fans a little, not end low speed");
-            clock = 40; device.Sample = new FanSample(71, 47, 10, 8, 22, 22); session.Poll();
-            clock = 46; session.Poll();
-            if (device.AppliedLevel != 26) throw new Exception("More sustained warmth must step the curve up");
-            clock = 50; device.Sample = new FanSample(68, 47, 10, 8, 26, 26); session.Poll();
-            if (device.AppliedLevel != 26) throw new Exception("The curve must not drop until clearly cooler (hysteresis)");
-            clock = 60; device.Sample = new FanSample(64, 47, 10, 8, 26, 26); session.Poll();
-            if (device.AppliedLevel != 22) throw new Exception("Cooling down must step back one band at a time");
-            clock = 65; device.Sample = new FanSample(60, 47, 10, 8, 22, 22); session.Poll();
+            Feed(session, device, ref clock, 54, 120);
+            Feed(session, device, ref clock, 66, 40);
+            if (device.AppliedLevel != 18) throw new Exception("40 seconds of slight warmth must not move the fans yet");
+            Feed(session, device, ref clock, 66, 80);
+            if (!session.NeedsRecovery || device.AppliedLevel != 22 || session.Level != 22) throw new Exception("Lasting warmth must raise the fans a little, not end low speed");
+            Feed(session, device, ref clock, 71, 120);
+            if (device.AppliedLevel != 26) throw new Exception("More lasting warmth must step the curve up");
+            Feed(session, device, ref clock, 68, 400);
+            if (device.AppliedLevel != 26) throw new Exception("The curve must not drop until 3°C cooler (hysteresis)");
+            Feed(session, device, ref clock, 64, 50);
+            if (device.AppliedLevel != 26) throw new Exception("Slowing down must wait");
+            Feed(session, device, ref clock, 64, 150);
+            if (device.AppliedLevel != 22) throw new Exception("Lasting cooling must step back one band");
+            Feed(session, device, ref clock, 56, 200);
             if (device.AppliedLevel != 18 || session.Level != 18) throw new Exception("Cooling down must return to the chosen low speed");
-            clock = 70; device.Sample = new FanSample(80, 47, 10, 8, 18, 18); session.Poll();
-            clock = 76; session.Poll();
-            if (device.AppliedLevel != FanLevels.LowCeiling || !session.NeedsRecovery) throw new Exception("The curve must cap below boost");
-            Console.WriteLine("PASS: sustained warmth steps the fans up 2200/2600/3200 with 6s rise debounce and 3°C hysteresis");
+            Feed(session, device, ref clock, 80, 4);
+            if (device.AppliedLevel != 18) throw new Exception("A 4 second burst must not move the fans");
+            Feed(session, device, ref clock, 80, 6);
+            if (device.AppliedLevel != FanLevels.LowCeiling || !session.NeedsRecovery) throw new Exception("The hottest step must still answer within about 6 seconds and cap below boost");
+            Feed(session, device, ref clock, 56, 56);
+            if (device.AppliedLevel != FanLevels.LowCeiling) throw new Exception("After heat the fans must hold for 60 seconds");
+            Feed(session, device, ref clock, 56, 120);
+            if (device.AppliedLevel != 18) throw new Exception("The hold must end");
+            Console.WriteLine("PASS: lasting warmth steps the fans up, 78°C+ still answers in 6 seconds, slowing down waits 60 seconds");
+
+            // The user's complaint: the fans kept changing (34 times an hour in the real log, 2026-12-12 to 12-23).
+            // Same kind of short bursts as in that log: 10 to 40 seconds of warmth, 25 to 90 seconds apart, for one hour.
+            clock = 0; device = new FirmwareSimulator(); device.Sample = new FanSample(57, 47, 10, 8, 18, 18);
+            session = new QuietSession(device, new RecoverySimulator(), () => clock);
+            session.Enable(); device.Writes.Clear();
+            int[] burst = { 10, 26, 8, 40, 14, 10, 30 }, rest = { 60, 24, 86, 90, 40, 74 }, warm = { 72, 69, 77, 71, 75 };
+            for (int n = 0; clock < 3600; n++)
+            {
+                Feed(session, device, ref clock, warm[n % warm.Length], burst[n % burst.Length]);
+                Feed(session, device, ref clock, 57, rest[n % rest.Length]);
+            }
+            int changes = 0; for (int n = 1; n < device.Writes.Count; n++) if (device.Writes[n] != device.Writes[n - 1]) changes++;
+            if (!session.NeedsRecovery || changes > 15) throw new Exception("Short bursts changed the fan speed " + changes + " times in an hour (15 allowed)");
+            Console.WriteLine("PASS: an hour of short bursts like the real log changes the fan speed " + changes + " times (15 allowed)");
+
+            // A long cool average must never hide real heat, for every preset.
+            foreach (CurvePreset preset in new[] { CurvePreset.Balanced, CurvePreset.Silent, CurvePreset.Cool })
+                foreach (double[] heat in new[] { new double[] { 90, 47, 2 }, new double[] { 54, 82, 2 }, new double[] { 85, 47, 6 }, new double[] { 54, 78, 6 } })
+                {
+                    clock = 0; device = new FirmwareSimulator();
+                    session = new QuietSession(device, new RecoverySimulator(), () => clock) { Preset = preset };
+                    session.Enable(); Feed(session, device, ref clock, 50, 280);
+                    device.Sample = new FanSample(heat[0], heat[1], 10, 8, 18, 18);
+                    double until = clock + heat[2]; while (clock < until) { clock += 2; session.Poll(); }
+                    if (session.NeedsRecovery || device.QuietApplied) throw new Exception("ACPI " + heat[0] + " / GPU " + heat[1] + " must hand back within " + heat[2] + " s after a cool period");
+                }
+            Console.WriteLine("PASS: hard limits use the raw reading: 90/82°C at once and 85/78°C after 4 seconds, whatever the average");
             clock = 0; device = new FirmwareSimulator(); device.Sample = new FanSample(71, 47, 10, 8, 26, 26);
             session = new QuietSession(device, new RecoverySimulator(), () => clock);
             session.Enable();
@@ -241,9 +286,8 @@ static class QuietTests
             session = new QuietSession(device, new RecoverySimulator(), () => clock) { Preset = CurvePreset.Cool };
             session.Enable(18);
             if (device.AppliedLevel != 18) throw new Exception("54°C must stay at 1800 RPM even in Cool preset");
-            clock = 10; device.Sample = new FanSample(61, 47, 10, 8, 18, 18); session.Poll();
-            clock = 16; session.Poll();
-            if (device.AppliedLevel != 22) throw new Exception("Cool preset must raise to 2200 RPM after 6s at 61°C");
+            Feed(session, device, ref clock, 61, 120);
+            if (device.AppliedLevel != 22) throw new Exception("Cool preset must raise to 2200 RPM when 61°C lasts");
             Console.WriteLine("PASS: Silent, Balanced, and Cool curve presets step speeds at their configured temperatures");
 
             // Real log, 2026-12-12: the user chose automatic and quiet mode came back one second later.
