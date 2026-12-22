@@ -247,9 +247,9 @@ namespace VictusQuiet
                 return;
             }
             curveRiseSince = -1;
-            // Still at the hottest step right now: not cooling down, even while the average lags behind.
+            // Staying at the hottest step is not cooling down, even while the average lags behind; a short burst does not count.
             int lower = FanLevels.CurveFloorAt(average + FanLevels.CoolDownMargin, Preset);
-            if (lower >= thermalFloor || topRiseSince >= 0) { coolSince = -1; return; }
+            if (lower >= thermalFloor || (topRiseSince >= 0 && now - topRiseSince >= FanLevels.RiseSeconds)) { coolSince = -1; return; }
             if (coolSince < 0) coolSince = now;
             if (now - coolSince >= FanLevels.CoolDownSeconds) { thermalFloor = lower; coolSince = now; }
         }

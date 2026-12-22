@@ -111,6 +111,11 @@ static class QuietTests
             Feed(session, device, ref clock, 80, 280);
             foreach (int written in device.Writes) if (written != 18 && written != FanLevels.LowCeiling) throw new Exception("Lasting heat must not dip to " + written);
             if (device.Writes.LastIndexOf(18) > device.Writes.IndexOf(FanLevels.LowCeiling)) throw new Exception("Lasting heat must keep the fans up");
+            // Short bursts at the hottest step (2 seconds every 40) must not keep restarting the 60 second wait.
+            Feed(session, device, ref clock, 60, 300); Feed(session, device, ref clock, 71, 120);
+            if (device.AppliedLevel != 26) throw new Exception("The burst test must start at 2600 RPM");
+            for (int n = 0; n < 4; n++) { Feed(session, device, ref clock, 58, 38); Feed(session, device, ref clock, 80, 2); }
+            if (device.AppliedLevel != 18) throw new Exception("2 second bursts kept the fans at " + device.AppliedLevel);
             Console.WriteLine("PASS: lasting warmth steps the fans up, 78°C+ still answers in 6 seconds, slowing down waits 60 seconds");
 
             // The user's complaint: the fans kept changing (34 times an hour in the real log, 2026-12-12 to 12-23).
