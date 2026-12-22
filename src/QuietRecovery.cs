@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -21,7 +21,7 @@ namespace VictusQuiet
                 int outcome = view.ReadInt32(20);
                 if (outcome == 1) return true;
                 if (view.ReadInt32(0) == 1 && (outcome == 2 || child == null || child.HasExited))
-                    throw new InvalidOperationException("備援程序已中斷，正在恢復自動散熱。");
+                    throw new InvalidOperationException("保護程式中斷，正在把風扇交回筆電。");
                 return false;
             }
         }
@@ -40,13 +40,13 @@ namespace VictusQuiet
             while (view.ReadInt32(16) != 1)
             {
                 if (timer.Elapsed.TotalSeconds > 4 || child.HasExited)
-                { Dispose(); throw new InvalidOperationException("備援恢復程序未能啟動；已停用低速。"); }
+                { Dispose(); throw new InvalidOperationException("保護程式沒有啟動，暫時不能改風扇。"); }
                 Thread.Sleep(50);
             }
         }
         public void Arm(int limitSeconds)
         {
-            if (view == null || view.ReadInt32(16) != 1) throw new InvalidOperationException("備援尚未就緒。");
+            if (view == null || view.ReadInt32(16) != 1) throw new InvalidOperationException("保護程式還沒準備好。");
             view.Write(40, Math.Max(0, limitSeconds));
             view.Write(8, Stopwatch.GetTimestamp()); view.Write(32, Stopwatch.GetTimestamp());
             view.Write(0, 1); view.Write(24, 1); view.Flush();

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -36,7 +36,7 @@ namespace VictusQuiet
             string board = ReadIdentity("Win32_BaseBoard", "Product");
             string bios = ReadIdentity("Win32_BIOS", "SMBIOSBIOSVersion");
             if (maker != "HP" || board != "88F8" || bios != "F.25")
-                throw new NotSupportedException("此版本只開放已測試的 HP 88F8／BIOS F.25。");
+                throw new NotSupportedException("這個版本只支援測試過的機型（HP 88F8，系統版本 F.25）。");
             return "HP Victus 16-d0xxx  ·  88F8 / F.25";
         }
         public HpQuietDevice() { CheckMachine(); ReadCpu(); }
@@ -72,7 +72,7 @@ namespace VictusQuiet
                     {
                         if (result["rwReturnCode"] == null) throw new InvalidOperationException("HP 介面缺少狀態碼。");
                         uint status = Convert.ToUInt32(result["rwReturnCode"]);
-                        if (status != 0) throw new InvalidOperationException("BIOS 拒絕操作，狀態碼 " + status + "。");
+                        if (status != 0) throw new InvalidOperationException("筆電拒絕了這個操作（代碼 " + status + "）。");
                         if (outputSize == 0) return new byte[0];
                         byte[] bytes = result["Data"] as byte[];
                         if (bytes == null || bytes.Length < outputSize) throw new InvalidOperationException("風扇回報資料不完整。");
@@ -144,19 +144,19 @@ namespace VictusQuiet
                 foreach (ManagementObject row in rows) using (row)
                 {
                     double value = Convert.ToDouble(row["CurrentTemperature"]) / 10.0 - 273.15;
-                    if (value < 10 || value > 115) throw new InvalidOperationException("ACPI 溫度無效。");
+                    if (value < 10 || value > 115) throw new InvalidOperationException("主機溫度讀值不正常。");
                     zone = Double.IsNaN(zone) ? value : Math.Max(zone, value);
                 }
-            if (Double.IsNaN(zone)) throw new InvalidOperationException("讀不到 ACPI 熱區溫度。");
+            if (Double.IsNaN(zone)) throw new InvalidOperationException("讀不到主機溫度。");
             if (!gpuReady)
             {
-                if (nvmlInit_v2() != 0) throw new InvalidOperationException("無法啟動 NVIDIA 溫度讀取。");
+                if (nvmlInit_v2() != 0) throw new InvalidOperationException("無法讀取顯示卡溫度。");
                 gpuReady = true;
-                if (nvmlDeviceGetHandleByIndex_v2(0, out gpu) != 0) throw new InvalidOperationException("找不到 NVIDIA GPU。");
+                if (nvmlDeviceGetHandleByIndex_v2(0, out gpu) != 0) throw new InvalidOperationException("找不到 NVIDIA 顯示卡。");
             }
             uint temperature; Utilization load;
             if (nvmlDeviceGetTemperature(gpu, 0, out temperature) != 0 || nvmlDeviceGetUtilizationRates(gpu, out load) != 0)
-                throw new InvalidOperationException("GPU 溫度或負載讀取失敗。");
+                throw new InvalidOperationException("顯示卡資料讀取失敗。");
             int[] fans = ReadFans();
             return new FanSample(zone, temperature, cpu, load.Gpu, fans[0], fans[1]);
         }

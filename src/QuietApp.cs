@@ -149,7 +149,7 @@ namespace VictusQuiet
             }
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             bool startInTray = args.Length == 1 && args[0] == "--tray";
-            bool render = args.Length == 2 && (args[0] == "--render" || args[0] == "--render-auto" || args[0] == "--render-locked" || args[0] == "--render-controls" || args[0] == "--render-protection" || args[0] == "--render-display" || args[0] == "--render-boost" || args[0] == "--render-hot" || args[0] == "--render-curve" || args[0] == "--render-tray" || args[0] == "--render-traylive");
+            bool render = args.Length == 2 && (args[0] == "--render" || args[0].StartsWith("--render-", StringComparison.Ordinal));
             string scene = render && args[0] != "--render" ? args[0].Substring(9) : "quiet";
             using (QuietWindow window = new QuietWindow(render, scene, startInTray))
             {
@@ -174,7 +174,7 @@ namespace VictusQuiet
                         // Draw the tray menu on a dark backdrop, with a hovered row, without showing it on screen.
                         ContextMenuStrip menu = window.TrayMenu; window.RefreshTrayMenu();
                         menu.CreateControl(); menu.PerformLayout(); Size size = menu.GetPreferredSize(Size.Empty); menu.Size = size;
-                        foreach (ToolStripItem item in menu.Items) if (item.Text == "最大散熱") item.Select();
+                        foreach (ToolStripItem item in menu.Items) if (item.Text == Words.Boost) item.Select();
                         using (Bitmap picture = new Bitmap(size.Width + 48, size.Height + 48))
                         using (Graphics g = Graphics.FromImage(picture))
                         using (Bitmap face = new Bitmap(size.Width, size.Height))

@@ -65,9 +65,9 @@ namespace VictusQuiet
         public static int[] CurveSteps { get { return new int[] { 22, 26, 29, 32 }; } }
         public static string PresetName(CurvePreset preset)
         {
-            if (preset == CurvePreset.Silent) return "極致安靜";
-            if (preset == CurvePreset.Cool) return "涼爽安靜";
-            return "平衡安靜";
+            if (preset == CurvePreset.Silent) return "最安靜";
+            if (preset == CurvePreset.Cool) return "涼一點";
+            return "平衡";
         }
         // Lowest level the temperature allows right now (0 = no floor). GPU counts 5°C hotter than ACPI.
         public static int CurveFloor(double zone, double gpu) { return CurveFloor(zone, gpu, CurvePreset.Balanced); }
@@ -84,9 +84,9 @@ namespace VictusQuiet
         // Why a low-speed level cannot start now, or null when it can.
         public static string LowSpeedBlocker(FanSample sample)
         {
-            if (sample == null || !sample.Valid) return "溫度資料尚未就緒。";
-            if (sample.ZoneC >= StartZone) return "ACPI 熱區 " + sample.ZoneC.ToString("0") + "°C，需低於 " + StartZone + "°C。";
-            if (sample.GpuC >= StartGpu) return "GPU " + sample.GpuC.ToString("0") + "°C，需低於 " + StartGpu + "°C。";
+            if (sample == null || !sample.Valid) return "還讀不到溫度，暫時不能用安靜模式。";
+            if (sample.ZoneC >= StartZone) return "主機 " + sample.ZoneC.ToString("0") + "°C 太熱，降到 " + StartZone + "°C 以下才能安靜。";
+            if (sample.GpuC >= StartGpu) return "顯示卡 " + sample.GpuC.ToString("0") + "°C 太熱，降到 " + StartGpu + "°C 以下才能安靜。";
             return null;
         }
     }
@@ -108,6 +108,10 @@ namespace VictusQuiet
         public string Status { get; private set; }
         public int TargetLevel { get; private set; }
         public bool AutoQuiet { get; set; }
+        // Set when the user picks automatic themselves; only another explicit choice (Enable) clears it.
+        public bool StayAutomatic { get; private set; }
+        // Automatic only for now: quiet comes back by itself once it is cool enough.
+        public bool WaitingToResume { get { return Mode == CoolingMode.Automatic && AutoQuiet && !StayAutomatic; } }
         public CurvePreset Preset { get; set; }
         // 1 for the first five-minute low-speed round, +1 each time it renews automatically.
         public int Round { get; private set; }
@@ -116,7 +120,7 @@ namespace VictusQuiet
         public QuietSession(IQuietDevice device, IRecoveryGuard recovery, Func<double> monotonicSeconds)
         {
             this.device = device; this.recovery = recovery; seconds = monotonicSeconds;
-            Mode = CoolingMode.Automatic; Status = "尚未手動設定；風扇由原有控制方式管理。";
+            Mode = CoolingMode.Automatic; Status = "風扇由筆電自動管理。";
         }
 
         public void Enable() { Enable(FanLevels.Quiet); }
@@ -125,16 +129,16 @@ namespace VictusQuiet
         public void Enable(int level)
         {
             if (level < FanLevels.Minimum || level > FanLevels.Maximum)
-                throw new InvalidOperationException("只開放 " + FanLevels.Rpm(FanLevels.Minimum) + "～" + FanLevels.Rpm(FanLevels.Maximum) + " RPM。");
-            if (Mode == CoolingMode.RecoveryFailed) throw new InvalidOperationException("請先恢復自動散熱。");
+                throw new InvalidOperationException("轉速只能選 " + FanLevels.Rpm(FanLevels.Minimum) + "～" + FanLevels.Rpm(FanLevels.Maximum) + " 轉。");
+            if (Mode == CoolingMode.RecoveryFailed) throw new InvalidOperationException("請先按「自動」，把風扇交回筆電。");
             Latest = device.Read();
             if (Latest == null || !Latest.Valid)
-                throw new InvalidOperationException("溫度資料尚未就緒，已停用手動轉速。");
+                throw new InvalidOperationException("還讀不到溫度，暫時不能改風扇。");
             bool boost = FanLevels.IsBoost(level);
             if (!boost)
             {
                 string blocker = FanLevels.LowSpeedBlocker(Latest);
-                if (blocker != null) throw new InvalidOperationException("目前不能低速：" + blocker + "可改用 " + FanLevels.Rpm(FanLevels.BoostFrom) + " RPM 以上。");
+                if (blocker != null) throw new InvalidOperationException(blocker + "可以先用「強力散熱」。");
             }
             bool changing = Mode == CoolingMode.Quiet && NeedsRecovery;
             try
@@ -146,23 +150,26 @@ namespace VictusQuiet
                 int write = boost ? level : Math.Min(FanLevels.LowCeiling, Math.Max(level, floor));
                 device.ApplyLevel(write);
                 TargetLevel = level; Level = write; thermalFloor = floor; Mode = CoolingMode.Quiet; Round = 1;
-                autoResumeLevel = boost ? 0 : level;
+                autoResumeLevel = boost ? 0 : level; StayAutomatic = false;
                 began = lastWrite = levelSince = seconds();
                 hotSince = -1; curveRiseSince = -1;
                 Status = boost
-                    ? "加強散熱已送出，風扇將升到約 " + FanLevels.Rpm(level) + " RPM；不限時間。"
+                    ? "已開始強力散熱，風扇會加快到約 " + FanLevels.Rpm(level) + " 轉。"
                     : write > level
-                        ? "低速已送出；目前溫度偏高，先用約 " + FanLevels.Rpm(write) + " RPM，降溫後會自動降到 " + FanLevels.Rpm(level) + " RPM。"
-                        : "低速已送出，風扇將逐步降至約 " + FanLevels.Rpm(level) + " RPM；升溫時會小幅加速，不會直接切回原廠。";
+                        ? "已開始安靜；現在有點熱，先用約 " + FanLevels.Rpm(write) + " 轉，降溫後會自己降到 " + FanLevels.Rpm(level) + " 轉。"
+                        : "已開始安靜，風扇會慢慢降到約 " + FanLevels.Rpm(level) + " 轉。";
             }
             catch (Exception error)
             {
-                if (NeedsRecovery) Restore("設定失敗，已恢復自動散熱。");
-                throw new InvalidOperationException("無法設定轉速：" + error.Message, error);
+                if (NeedsRecovery) Restore("設定沒有成功，已交回筆電自動管理。");
+                throw new InvalidOperationException("風扇設定沒有成功：" + error.Message, error);
             }
         }
 
         public void Restore(string reason) { Restore(reason, false); }
+
+        // The user asked for automatic: hand back and do not resume quiet mode behind their back.
+        public void ChooseAutomatic(string reason) { StayAutomatic = true; Restore(reason); }
 
         public void Restore(string reason, bool keepAutoResume)
         {
@@ -179,7 +186,7 @@ namespace VictusQuiet
             catch (Exception error)
             {
                 Mode = CoolingMode.RecoveryFailed;
-                Status = "尚未確認恢復，備援程序仍啟用中。請按「恢復自動」重試。";
+                Status = "還沒確認風扇已交回筆電，保護程式仍在運作。請按「自動」再試一次。";
                 throw new InvalidOperationException(Status + " " + error.Message, error);
             }
         }
@@ -188,29 +195,29 @@ namespace VictusQuiet
         {
             bool externalRestore = false;
             try { if (NeedsRecovery) externalRestore = recovery.WasRecovered; }
-            catch (Exception) { Restore("備援程序中斷，已恢復自動散熱。"); return; }
+            catch (Exception) { Restore("保護程式中斷，已交回筆電自動管理。"); return; }
             if (externalRestore)
             {
                 NeedsRecovery = false;
                 Mode = CoolingMode.Automatic; TargetLevel = 0; Level = 0;
                 recovery.Complete();
-                Status = "備援程序已恢復自動散熱；手動轉速已結束。";
+                Status = "保護程式先把風扇交回筆電了。";
             }
             try { Latest = device.Read(); }
             catch (Exception error)
             {
                 Latest = null;
-                if (NeedsRecovery) Restore("監測中斷，已恢復自動散熱。");
-                else Status = "讀取資料失敗：" + error.Message;
+                if (NeedsRecovery) Restore("讀不到溫度，已交回筆電自動管理。");
+                else Status = "讀取溫度失敗：" + error.Message;
                 return;
             }
             if (NeedsRecovery && (Latest == null || !Latest.Valid))
-            { Restore("監測資料無效，已恢復自動散熱。"); return; }
+            { Restore("溫度讀值不正常，已交回筆電自動管理。"); return; }
             if (Mode != CoolingMode.Quiet)
             {
                 int resume = autoResumeLevel > 0 ? autoResumeLevel : AutoQuiet ? FanLevels.Quiet : 0;
-                if (Mode == CoolingMode.Automatic && AutoQuiet && resume > 0 && Latest != null && Latest.Valid
-                    && Latest.ZoneC <= 72 && Latest.GpuC <= 67)
+                if (WaitingToResume && resume > 0 && Latest != null && Latest.Valid
+                    && Latest.ZoneC <= FanLevels.ResumeZone && Latest.GpuC <= FanLevels.ResumeGpu)
                 {
                     try { Enable(resume); } catch (Exception) { }
                 }
@@ -223,12 +230,12 @@ namespace VictusQuiet
                 // Severe temperature (>= 90C ACPI or >= 82C GPU) hands back immediately;
                 // borderline 85-89C ACPI / 78-81C GPU requires 4 seconds sustained to filter brief CPU turbo spikes.
                 if (Latest.ZoneC >= FanLevels.InstantHandBackZone || Latest.GpuC >= FanLevels.InstantHandBackGpu)
-                { hotSince = -1; Restore("溫度達 ACPI " + Latest.ZoneC.ToString("0") + "°C／GPU " + Latest.GpuC.ToString("0") + "°C（緊急上限），已立刻恢復自動散熱。", AutoQuiet); return; }
+                { hotSince = -1; Restore("太熱了（" + Words.Temperatures(Latest) + "），已立刻交給筆電散熱。", AutoQuiet); return; }
                 if (Latest.ZoneC >= FanLevels.HandBackZone || Latest.GpuC >= FanLevels.HandBackGpu)
                 {
                     if (hotSince < 0) hotSince = now;
                     if (now - hotSince >= 4)
-                    { hotSince = -1; Restore("溫度持續達 ACPI " + Latest.ZoneC.ToString("0") + "°C／GPU " + Latest.GpuC.ToString("0") + "°C（上限 " + FanLevels.HandBackZone + "／" + FanLevels.HandBackGpu + "°C），已恢復自動散熱。", AutoQuiet); return; }
+                    { hotSince = -1; Restore("持續太熱（" + Words.Temperatures(Latest) + "），先交給筆電散熱。", AutoQuiet); return; }
                 }
                 else { hotSince = -1; }
 
@@ -236,15 +243,14 @@ namespace VictusQuiet
                 {
                     // End of a five-minute round: keep going only if the start conditions still hold.
                     string blocker = FanLevels.LowSpeedBlocker(Latest);
-                    if (blocker != null) { Restore("本輪五分鐘結束，" + blocker + "已恢復自動散熱。", AutoQuiet); return; }
+                    if (blocker != null) { Restore(blocker + "先交給筆電散熱。", AutoQuiet); return; }
                     try
                     {
                         recovery.Arm(FanLevels.LowSpeedSeconds + 7);
                         device.ApplyLevel(Level);
                         began = lastWrite = now; Round++;
-                        Status = "溫度仍正常，已自動續轉第 " + Round + " 輪（約 " + FanLevels.Rpm(Level) + " RPM）。";
                     }
-                    catch (Exception) { Restore("續轉失敗，已恢復自動散熱。"); }
+                    catch (Exception) { Restore("風扇設定沒有成功，已交回筆電自動管理。"); }
                     return;
                 }
                 // Quiet curve with 6-second rise debounce (filters brief web-browsing CPU spikes) and 3°C cool-down hysteresis.
@@ -266,24 +272,24 @@ namespace VictusQuiet
                     try
                     {
                         device.ApplyLevel(want);
-                        string why = want <= Level ? "已降溫，降回約 "
-                            : "溫度升到 ACPI " + Latest.ZoneC.ToString("0") + "°C／GPU " + Latest.GpuC.ToString("0") + "°C，小幅加速到約 ";
+                        string why = want <= Level ? "已降溫，風扇降回約 "
+                            : "溫度升高（" + Words.Temperatures(Latest) + "），風扇稍微加快到約 ";
                         Level = want; levelSince = lastWrite = now;
-                        Status = why + FanLevels.Rpm(want) + " RPM（仍比原廠安靜）。";
+                        Status = why + FanLevels.Rpm(want) + " 轉。";
                     }
-                    catch (Exception) { Restore("調整轉速失敗，已恢復自動散熱。"); return; }
+                    catch (Exception) { Restore("風扇設定沒有成功，已交回筆電自動管理。"); return; }
                 }
                 else if (now - levelSince >= 20 && (Latest.Fan1 < Level - 3 || Latest.Fan2 < Level - 3 || Latest.Fan1 > Level + 3 || Latest.Fan2 > Level + 3))
-                { Restore("韌體未維持設定轉速（風扇 " + FanLevels.Rpm(Latest.Fan1) + "／" + FanLevels.Rpm(Latest.Fan2) + "，設定 " + FanLevels.Rpm(Level) + "），已恢復自動散熱。", AutoQuiet); return; }
+                { Restore("風扇沒有維持在設定的轉速（實際 " + FanLevels.Rpm(Latest.Fan1) + "／" + FanLevels.Rpm(Latest.Fan2) + "，設定 " + FanLevels.Rpm(Level) + "），已交回筆電自動管理。", AutoQuiet); return; }
             }
             else if (seconds() - began >= 15 &&(Latest.Fan1 < TargetLevel - 5 || Latest.Fan2 < TargetLevel - 5))
-            { Restore("風扇沒有升到目標轉速，已恢復自動散熱。"); return; }
+            { Restore("風扇沒有加快到設定的轉速，已交回筆電自動管理。"); return; }
             try
             {
                 if (seconds() - lastWrite >= 30) { device.ApplyLevel(Level); lastWrite = seconds(); }
                 recovery.Pulse();
             }
-            catch (Exception) { Restore("手動轉速中斷，已恢復自動散熱。"); }
+            catch (Exception) { Restore("風扇控制中斷，已交回筆電自動管理。"); }
         }
     }
 }
