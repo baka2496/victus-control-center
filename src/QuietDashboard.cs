@@ -8,6 +8,8 @@ using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -84,6 +86,34 @@ namespace VictusQuiet
         const string TaskName = "VictusControlCenter_AutoStart";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunValue = "VictusControlCenter";
+        // Windows' own defaults are wrong for a fan controller: low priority, closed after 72 hours,
+        // not started on battery and closed when the charger is unplugged. All four are set here.
+        public static string Definition(string exePath, string userSid)
+        {
+            return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+                + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
+                + "<Principals><Principal id=\"Author\"><UserId>" + SecurityElement.Escape(userSid) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
+                + "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+                + "<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>"
+                + "<Actions Context=\"Author\"><Exec><Command>\"" + SecurityElement.Escape(exePath) + "\"</Command><Arguments>--tray</Arguments></Exec></Actions></Task>";
+        }
+        // True for a task made by an older version for this same program, which still has those defaults.
+        public static bool NeedsRepair(string taskXml, string exePath)
+        {
+            if (String.IsNullOrEmpty(taskXml) || taskXml.Replace("&apos;", "'").Replace("&amp;", "&").IndexOf(exePath, StringComparison.OrdinalIgnoreCase) < 0) return false;
+            foreach (string wanted in new[] { "<Priority>4</Priority>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" })
+                if (taskXml.IndexOf(wanted, StringComparison.Ordinal) < 0) return true;
+            return false;
+        }
+        public static bool RepairIfOld(string exePath)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", "/Query /XML /TN \"" + TaskName + "\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            string xml;
+            using (Process p = Process.Start(psi)) { xml = p.StandardOutput.ReadToEnd(); p.WaitForExit(5000); if (p.ExitCode != 0) return false; }
+            if (!NeedsRepair(xml, exePath)) return false;
+            SetEnabled(true, exePath); return true;
+        }
         public static bool IsTaskEnabled()
         {
             try
@@ -110,15 +140,20 @@ namespace VictusQuiet
             {
                 if (Program.IsAdmin())
                 {
-                    string args = "/Create /F /RL HIGHEST /SC ONLOGON /TN \"" + TaskName + "\" /TR \"\\\"" + exePath + "\\\" --tray\"";
-                    ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", args)
-                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                    using (Process p = Process.Start(psi))
+                    string file = Path.Combine(Path.GetTempPath(), "VictusControlCenter-" + Guid.NewGuid().ToString("N") + ".xml");
+                    try
                     {
-                        string err = p.StandardError.ReadToEnd();
-                        p.WaitForExit(5000);
-                        if (p.ExitCode != 0) throw new InvalidOperationException("無法設定開機自動啟動：" + err.Trim());
+                        using (WindowsIdentity me = WindowsIdentity.GetCurrent()) File.WriteAllText(file, Definition(exePath, me.User.Value), Encoding.Unicode);
+                        ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", "/Create /F /TN \"" + TaskName + "\" /XML \"" + file + "\"")
+                        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                        using (Process p = Process.Start(psi))
+                        {
+                            string err = p.StandardError.ReadToEnd();
+                            p.WaitForExit(5000);
+                            if (p.ExitCode != 0) throw new InvalidOperationException("無法設定開機自動啟動：" + err.Trim());
+                        }
                     }
+                    finally { try { File.Delete(file); } catch (Exception) { } }
                     // Remove HKCU Run fallback so it doesn't launch twice
                     try { using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (key != null) key.DeleteValue(RunValue, false); } catch (Exception) { }
                 }
@@ -1296,7 +1331,7 @@ namespace VictusQuiet
             rulesCard.Controls.Add(toggleBox);
 
             string[] restore={"主機達 "+FanLevels.HandBackZone+"°C，或顯示卡達 "+FanLevels.HandBackGpu+"°C","讀不到溫度或風扇資料","每 5 分鐘確認時仍太熱（"+FanLevels.StartZone+"°C／"+FanLevels.StartGpu+"°C）","電腦睡眠前（醒來後會接著用）","你選「自動」，或結束程式"};
-            Label backup=new Label { Dock=DockStyle.Top,Height=74,ForeColor=Muted,Text="還沒到上限時，風扇只會稍微加快（2200～3200 轉），降溫後自己慢下來。因為太熱交回筆電後，主機降到 "+FanLevels.ResumeZone+"°C、顯示卡降到 "+FanLevels.ResumeGpu+"°C 以下就會回到安靜。",TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Ui.TextFont,9.5f) };
+            Label backup=new Label { Dock=DockStyle.Top,Height=74,ForeColor=Muted,Text="還沒到上限時，風扇看最近一分半鐘的平均溫度稍微加快（2200～3200 轉），降溫滿一分鐘才慢下來。因為太熱交回筆電後，主機降到 "+FanLevels.ResumeZone+"°C、顯示卡降到 "+FanLevels.ResumeGpu+"°C 以下就會回到安靜。",TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Ui.TextFont,9.5f) };
             rulesCard.Controls.Add(backup);
             for(int i=restore.Length-1;i>=0;i--) rulesCard.Controls.Add(RuleRow(restore[i]));
             rulesCard.Controls.Add(CardTitle("\uEA18","什麼時候會把風扇交回筆電"));
@@ -1332,6 +1367,7 @@ namespace VictusQuiet
                     if (this.startInTray) BeginInvoke(new Action(MinimizeToTray));
                     return;
                 }
+                bool repaired = false;
                 await Run(delegate
                 {
                     // Enable auto-start at logon (UAC-free) by default when running as Administrator for the first time
@@ -1354,6 +1390,7 @@ namespace VictusQuiet
                         }
                         catch (Exception) { }
                     }
+                    else { try { repaired = AutoStartTask.RepairIfOld(Application.ExecutablePath); } catch (Exception) { } }
                     device=new HpQuietDevice();
                     guard=new ProcessRecoveryGuard();
                     session=new QuietSession(device,guard,()=>HpQuietDevice.Seconds) { AutoQuiet = settings.AutoQuiet, Preset = settings.Preset };
@@ -1364,6 +1401,7 @@ namespace VictusQuiet
                         try { session.Enable(startupLevel); } catch(Exception) { }
                     }
                 });
+                if (repaired) Log("已修正開機自動啟動：不再被放到低優先，也不會在三天後或拔掉電源時被關掉。");
                 timer.Start();
                 if (this.startInTray) BeginInvoke(new Action(MinimizeToTray));
             };
@@ -1780,7 +1818,7 @@ namespace VictusQuiet
             int[] steps = FanLevels.CurveThresholds(settings.Preset);
             if(!connected)speedNote.Text="先按右上角的「允許控制風扇」，才能改轉速。";
             else if(blocker!=null){speedNote.Text=blocker+"現在可以選 "+FanLevels.Rpm(FanLevels.BoostFrom)+" 轉以上。";speedNote.ForeColor=Ui.Warn;}
-            else speedNote.Text=boost?"聲音比較大，會一直維持這個轉速。結束程式時風扇交回筆電。":steps[0]+"°C 起會稍微加快；到 "+FanLevels.HandBackZone+"°C 才先交給筆電散熱，降溫後自己回到安靜。";
+            else speedNote.Text=boost?"聲音比較大，會一直維持這個轉速。結束程式時風扇交回筆電。":"平均 "+steps[0]+"°C 起會稍微加快；到 "+FanLevels.HandBackZone+"°C 才先交給筆電散熱，降溫後自己回到安靜。";
             bool active=manual && level==selectedLevel;
             applySpeed.Text=active?"使用中："+Words.Rpm(selectedLevel):"套用 "+Words.Rpm(selectedLevel);
             applySpeed.Enabled=CanApply(selectedLevel,data,state,level,connected);

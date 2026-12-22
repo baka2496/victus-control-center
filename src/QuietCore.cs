@@ -55,6 +55,12 @@ namespace VictusQuiet
         public const int ResumeZone = 72, ResumeGpu = 67;
         // The quiet curve never goes above this; faster than that is boost territory.
         public const int LowCeiling = 32;
+        // Quiet curve timing, chosen by replaying 216.8 hours of the user's own log (docs/fan-calm.md):
+        // the curve follows the average of the last 90 seconds, so short bursts no longer move the fans,
+        // and it slows down only after 60 seconds of staying at least 3°C below the current step.
+        // The hard limits above never use the average, and the hottest step still answers in 6 seconds.
+        public const int AverageSeconds = 90, CoolDownSeconds = 60, RiseSeconds = 6;
+        public const double CoolDownMargin = 3;
         public static double EffectiveTemp(double zone, double gpu) { return Math.Max(zone, gpu + 5); }
         public static int[] CurveThresholds(CurvePreset preset)
         {
@@ -71,9 +77,9 @@ namespace VictusQuiet
         }
         // Lowest level the temperature allows right now (0 = no floor). GPU counts 5°C hotter than ACPI.
         public static int CurveFloor(double zone, double gpu) { return CurveFloor(zone, gpu, CurvePreset.Balanced); }
-        public static int CurveFloor(double zone, double gpu, CurvePreset preset)
+        public static int CurveFloor(double zone, double gpu, CurvePreset preset) { return CurveFloorAt(EffectiveTemp(zone, gpu), preset); }
+        public static int CurveFloorAt(double t, CurvePreset preset)
         {
-            double t = EffectiveTemp(zone, gpu);
             int[] steps = CurveThresholds(preset);
             if (t >= steps[3]) return 32;
             if (t >= steps[2]) return 29;
@@ -91,13 +97,30 @@ namespace VictusQuiet
         }
     }
 
+    // Average temperature over the last few seconds of polls.
+    public sealed class RecentAverage
+    {
+        readonly System.Collections.Generic.Queue<double[]> samples = new System.Collections.Generic.Queue<double[]>();
+        readonly double window;
+        double sum;
+        public RecentAverage(double windowSeconds) { window = windowSeconds; }
+        public void Clear() { samples.Clear(); sum = 0; }
+        public double Add(double now, double value)
+        {
+            samples.Enqueue(new double[] { now, value }); sum += value;
+            while (samples.Peek()[0] <= now - window) sum -= samples.Dequeue()[1];
+            return sum / samples.Count;
+        }
+    }
+
     public sealed class QuietSession
     {
         readonly IQuietDevice device;
         readonly IRecoveryGuard recovery;
         readonly Func<double> seconds;
-        double began, lastWrite, levelSince;
-        double hotSince = -1, curveRiseSince = -1;
+        double began, lastWrite, levelSince, lastPulse;
+        double hotSince = -1, curveRiseSince = -1, topRiseSince = -1, coolSince = -1;
+        readonly RecentAverage recent = new RecentAverage(FanLevels.AverageSeconds);
         int thermalFloor;
         int autoResumeLevel;
         // Level actually written to the fans: TargetLevel, raised by the quiet curve when warm.
@@ -151,8 +174,9 @@ namespace VictusQuiet
                 device.ApplyLevel(write);
                 TargetLevel = level; Level = write; thermalFloor = floor; Mode = CoolingMode.Quiet; Round = 1;
                 autoResumeLevel = boost ? 0 : level; StayAutomatic = false;
-                began = lastWrite = levelSince = seconds();
-                hotSince = -1; curveRiseSince = -1;
+                began = lastWrite = levelSince = lastPulse = seconds();
+                hotSince = curveRiseSince = topRiseSince = coolSince = -1;
+                recent.Clear(); recent.Add(began, FanLevels.EffectiveTemp(Latest.ZoneC, Latest.GpuC));
                 Status = boost
                     ? "已開始強力散熱，風扇會加快到約 " + FanLevels.Rpm(level) + " 轉。"
                     : write > level
@@ -191,18 +215,48 @@ namespace VictusQuiet
             }
         }
 
+        // True when manual control ended because the independent guard acted (or stopped working).
+        bool FollowGuard()
+        {
+            bool taken;
+            try { taken = NeedsRecovery && recovery.WasRecovered; }
+            catch (Exception) { Restore("保護程式中斷，已交回筆電自動管理。"); return true; }
+            // Hand back once more from here: a write already on its way could have followed the guard's.
+            if (taken) Restore("讀溫度卡住約 " + Math.Max(0, seconds() - lastPulse).ToString("0") + " 秒，保護程式先把風扇交回筆電了。", AutoQuiet);
+            return taken;
+        }
+
+        // Decides the lowest speed the recent temperatures allow (thermalFloor).
+        void UpdateCurve(double now, double effective, double average)
+        {
+            // Real heat at the hottest step does not wait for the average.
+            if (FanLevels.CurveFloorAt(effective, Preset) >= FanLevels.LowCeiling)
+            {
+                if (topRiseSince < 0) topRiseSince = now;
+                if (thermalFloor < FanLevels.LowCeiling && now - topRiseSince >= FanLevels.RiseSeconds)
+                { thermalFloor = FanLevels.LowCeiling; curveRiseSince = coolSince = -1; return; }
+            }
+            else topRiseSince = -1;
+
+            int wanted = FanLevels.CurveFloorAt(average, Preset);
+            if (wanted > thermalFloor)
+            {
+                coolSince = -1;
+                if (curveRiseSince < 0) curveRiseSince = now;
+                if (now - curveRiseSince >= FanLevels.RiseSeconds) { thermalFloor = wanted; curveRiseSince = -1; }
+                return;
+            }
+            curveRiseSince = -1;
+            // Still at the hottest step right now: not cooling down, even while the average lags behind.
+            int lower = FanLevels.CurveFloorAt(average + FanLevels.CoolDownMargin, Preset);
+            if (lower >= thermalFloor || topRiseSince >= 0) { coolSince = -1; return; }
+            if (coolSince < 0) coolSince = now;
+            if (now - coolSince >= FanLevels.CoolDownSeconds) { thermalFloor = lower; coolSince = now; }
+        }
+
         public void Poll()
         {
-            bool externalRestore = false;
-            try { if (NeedsRecovery) externalRestore = recovery.WasRecovered; }
-            catch (Exception) { Restore("保護程式中斷，已交回筆電自動管理。"); return; }
-            if (externalRestore)
-            {
-                NeedsRecovery = false;
-                Mode = CoolingMode.Automatic; TargetLevel = 0; Level = 0;
-                recovery.Complete();
-                Status = "保護程式先把風扇交回筆電了。";
-            }
+            FollowGuard();
             try { Latest = device.Read(); }
             catch (Exception error)
             {
@@ -211,6 +265,8 @@ namespace VictusQuiet
                 else Status = "讀取溫度失敗：" + error.Message;
                 return;
             }
+            // The guard may have taken over while this reading was stuck: never write a speed after that.
+            if (FollowGuard()) return;
             if (NeedsRecovery && (Latest == null || !Latest.Valid))
             { Restore("溫度讀值不正常，已交回筆電自動管理。"); return; }
             if (Mode != CoolingMode.Quiet)
@@ -239,6 +295,8 @@ namespace VictusQuiet
                 }
                 else { hotSince = -1; }
 
+                double effective = FanLevels.EffectiveTemp(Latest.ZoneC, Latest.GpuC);
+                double average = recent.Add(now, effective);
                 if (now - began >= FanLevels.LowSpeedSeconds)
                 {
                     // End of a five-minute round: keep going only if the start conditions still hold.
@@ -248,24 +306,12 @@ namespace VictusQuiet
                     {
                         recovery.Arm(FanLevels.LowSpeedSeconds + 7);
                         device.ApplyLevel(Level);
-                        began = lastWrite = now; Round++;
+                        began = lastWrite = lastPulse = now; Round++;
                     }
                     catch (Exception) { Restore("風扇設定沒有成功，已交回筆電自動管理。"); }
                     return;
                 }
-                // Quiet curve with 6-second rise debounce (filters brief web-browsing CPU spikes) and 3°C cool-down hysteresis.
-                int rising = FanLevels.CurveFloor(Latest.ZoneC, Latest.GpuC, Preset);
-                if (rising > thermalFloor)
-                {
-                    if (curveRiseSince < 0) curveRiseSince = now;
-                    if (now - curveRiseSince >= 6) { thermalFloor = rising; curveRiseSince = -1; }
-                }
-                else
-                {
-                    curveRiseSince = -1;
-                    if (rising < thermalFloor)
-                        thermalFloor = Math.Min(thermalFloor, FanLevels.CurveFloor(Latest.ZoneC + 3, Latest.GpuC + 3, Preset));
-                }
+                UpdateCurve(now, effective, average);
                 int want = Math.Min(FanLevels.LowCeiling, Math.Max(TargetLevel, thermalFloor));
                 if (want != Level)
                 {
@@ -273,7 +319,7 @@ namespace VictusQuiet
                     {
                         device.ApplyLevel(want);
                         string why = want <= Level ? "已降溫，風扇降回約 "
-                            : "溫度升高（" + Words.Temperatures(Latest) + "），風扇稍微加快到約 ";
+                            : (topRiseSince >= 0 ? "溫度升高（" : "這陣子偏熱（現在") + Words.Temperatures(Latest) + "），風扇稍微加快到約 ";
                         Level = want; levelSince = lastWrite = now;
                         Status = why + FanLevels.Rpm(want) + " 轉。";
                     }
@@ -287,7 +333,7 @@ namespace VictusQuiet
             try
             {
                 if (seconds() - lastWrite >= 30) { device.ApplyLevel(Level); lastWrite = seconds(); }
-                recovery.Pulse();
+                recovery.Pulse(); lastPulse = seconds();
             }
             catch (Exception) { Restore("風扇控制中斷，已交回筆電自動管理。"); }
         }

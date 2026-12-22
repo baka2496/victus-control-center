@@ -117,6 +117,7 @@ namespace VictusQuiet
         [STAThread]
         static int Main(string[] args)
         {
+            SteadyPriority.Apply();
             if (args.Length == 2 && args[0] == "--verify-levels")
             {
                 bool owns = false;

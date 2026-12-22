@@ -2,10 +2,39 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace VictusQuiet
 {
+    // Windows starts scheduled tasks at low priority. Reading the temperatures then waits behind every other
+    // program, the heartbeat gets older than 8 seconds and the guard hands the fans back (docs/guard-handbacks.md).
+    // The panel and the guard both call this first, however they were started.
+    public static class SteadyPriority
+    {
+        [StructLayout(LayoutKind.Sequential)] struct Throttling { public uint Version, ControlMask, StateMask; }
+        [DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int kind, ref uint value, int size);
+        [DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int kind, ref Throttling value, int size);
+        [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(IntPtr process, int kind, ref uint value, int size);
+        public static void Apply()
+        {
+            try
+            {
+                using (Process self = Process.GetCurrentProcess())
+                {
+                    self.PriorityClass = ProcessPriorityClass.AboveNormal;
+                    uint memoryNormal = 5, diskNormal = 2;
+                    SetProcessInformation(self.Handle, 0, ref memoryNormal, 4);   // ProcessMemoryPriority
+                    NtSetInformationProcess(self.Handle, 33, ref diskNormal, 4);  // ProcessIoPriority
+                    // No power saving slow-down while the window is hidden in the tray.
+                    Throttling off = new Throttling { Version = 1, ControlMask = 5, StateMask = 0 };
+                    SetProcessInformation(self.Handle, 4, ref off, 12);           // ProcessPowerThrottling
+                }
+            }
+            catch (Exception) { }
+        }
+    }
+
     // Layout: 0 needs recovery, 8 monotonic heartbeat, 16 ready, 20 externally recovered,
     // 24 armed, 28 completed, 32 monotonic start, 40 time limit in seconds (0 = none). Nothing is written to disk.
     public sealed class ProcessRecoveryGuard : IRecoveryGuard
