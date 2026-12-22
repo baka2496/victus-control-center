@@ -144,10 +144,16 @@ namespace VictusQuiet
     // Shared look: colours, rounded shapes and icon font.
     static class Ui
     {
+        // Muted and Faint keep at least 4.5:1 on every card colour; tests/UiTests.cs checks this.
         public static readonly Color Canvas = Color.FromArgb(11,16,24), Sidebar = Color.FromArgb(15,21,31), Surface = Color.FromArgb(21,29,41),
-            SurfaceHi = Color.FromArgb(29,39,54), Border = Color.FromArgb(37,49,66), Muted = Color.FromArgb(134,151,173), Faint = Color.FromArgb(88,104,126),
+            SurfaceHi = Color.FromArgb(29,39,54), Border = Color.FromArgb(37,49,66), Muted = Color.FromArgb(164,179,199), Faint = Color.FromArgb(133,150,172),
             Ink = Color.FromArgb(236,241,248), Accent = Color.FromArgb(45,212,191), AccentDeep = Color.FromArgb(20,70,72), Violet = Color.FromArgb(167,139,250),
-            Warn = Color.FromArgb(251,191,36), Danger = Color.FromArgb(248,113,113), Sky = Color.FromArgb(56,189,248);
+            Warn = Color.FromArgb(251,191,36), Hot = Color.FromArgb(251,146,60), Danger = Color.FromArgb(248,113,113), Sky = Color.FromArgb(56,189,248);
+        static double Channel(int value) { double v = value / 255.0; return v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4); }
+        static double Luminance(Color c) { return 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B); }
+        // WCAG contrast ratio between two opaque colours.
+        public static double Contrast(Color a, Color b)
+        { double x = Luminance(a), y = Luminance(b); return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05); }
         public const string TextFont = "Microsoft JhengHei UI";
         static string iconFamily, numberFamily;
         static bool Installed(string name)
@@ -191,7 +197,7 @@ namespace VictusQuiet
     // Dark, rounded tray menu matching the dashboard: icon column, accent hover, check for the active mode.
     sealed class TrayMenuRenderer : ToolStripRenderer
     {
-        public static readonly Font Text = new Font(Ui.TextFont, 10f), Small = new Font(Ui.TextFont, 8.5f), Bold = new Font(Ui.TextFont, 10.5f, FontStyle.Bold);
+        public static readonly Font Text = new Font(Ui.TextFont, 10f), Small = new Font(Ui.TextFont, 9f), Bold = new Font(Ui.TextFont, 10.5f, FontStyle.Bold);
         public static Icon AppIcon;
         static Font glyphs, arrows;
         static Font Glyphs { get { if (glyphs == null) glyphs = Ui.Icons(11f) ?? Text; return glyphs; } }
@@ -315,14 +321,14 @@ namespace VictusQuiet
         protected override void OnMouseDown(MouseEventArgs args) { pressed = true; Invalidate(); base.OnMouseDown(args); }
         protected override void OnMouseUp(MouseEventArgs args) { pressed = false; Invalidate(); base.OnMouseUp(args); }
         protected override void OnEnabledChanged(EventArgs args) { Invalidate(); base.OnEnabledChanged(args); }
-        protected override void OnPaint(PaintEventArgs args)
+        // Shared by painting and the contrast test.
+        public void Colours(out Color fill, out Color border, out Color text)
         {
-            Graphics g = args.Graphics; Color outer = Ui.Outer(this); g.Clear(outer); g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color fill, border, text;
+            Color outer = Ui.Outer(this);
             if (Kind == ButtonKind.Primary)
             {
                 fill = Enabled ? Ui.Accent : Color.FromArgb(25,46,52); border = fill;
-                text = Enabled ? Color.FromArgb(6,28,30) : Color.FromArgb(82,122,124);
+                text = Enabled ? Color.FromArgb(6,28,30) : Color.FromArgb(146,184,184);
                 if (Enabled && hovered) fill = pressed ? Color.FromArgb(32,184,166) : Color.FromArgb(94,234,212);
             }
             else if (Kind == ButtonKind.Secondary)
@@ -343,6 +349,11 @@ namespace VictusQuiet
                 fill = selected ? Color.FromArgb(21,48,55) : hovered ? Ui.SurfaceHi : outer; border = fill;
                 text = selected ? Ui.Accent : hovered ? Ui.Ink : Ui.Muted;
             }
+        }
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            Graphics g = args.Graphics; g.Clear(Ui.Outer(this)); g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color fill, border, text; Colours(out fill, out border, out text);
             RectangleF box = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             using (GraphicsPath path = Ui.Round(box, Kind == ButtonKind.Pill ? 7 : 9))
             using (Brush brush = new SolidBrush(fill))
@@ -398,12 +409,60 @@ namespace VictusQuiet
         }
     }
 
-    sealed class SessionProgress : Control
+    // One of the three big choices on the home page: icon, name, one plain line and an "in use" mark.
+    sealed class ModeCard : Button
     {
-        readonly MeterBar bar = new MeterBar { Dock = DockStyle.Fill, Maximum = 300, BarHeight = 6 };
-        public int Value { get { return (int)(Double.IsNaN(bar.Value) ? 0 : bar.Value); } set { bar.Value = Math.Max(0, Math.Min(300, value)); } }
-        public SessionProgress() { Controls.Add(bar); }
-        protected override void OnParentBackColorChanged(EventArgs args) { bar.Invalidate(); base.OnParentBackColorChanged(args); }
+        bool hovered, pressed, selected; string caption = "";
+        string badge = "使用中";
+        public string Glyph = "";
+        public Color Tone = Ui.Accent;
+        public string Badge { get { return badge; } set { if (badge == value) return; badge = value; Describe(); } }
+        public bool Selected { get { return selected; } set { if (selected == value) return; selected = value; Describe(); } }
+        public string Caption { get { return caption; } set { if (caption == value) return; caption = value; Describe(); } }
+        void Describe() { AccessibleDescription = (selected ? badge + "。" : "") + caption; Invalidate(); }
+        public ModeCard()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0; Cursor = Cursors.Hand; Dock = DockStyle.Fill;
+        }
+        protected override void OnMouseEnter(EventArgs args) { hovered = true; Invalidate(); base.OnMouseEnter(args); }
+        protected override void OnMouseLeave(EventArgs args) { hovered = pressed = false; Invalidate(); base.OnMouseLeave(args); }
+        protected override void OnMouseDown(MouseEventArgs args) { pressed = true; Invalidate(); base.OnMouseDown(args); }
+        protected override void OnMouseUp(MouseEventArgs args) { pressed = false; Invalidate(); base.OnMouseUp(args); }
+        protected override void OnEnabledChanged(EventArgs args) { Invalidate(); base.OnEnabledChanged(args); }
+        // Shared by painting and the contrast test.
+        public void Colours(out Color fill, out Color border, out Color name, out Color line)
+        {
+            bool off = !Enabled && !selected;
+            fill = selected ? Ui.Mix(Ui.Surface, Tone, .16f) : off ? Ui.Mix(Ui.Surface, Ui.Canvas, .5f) : pressed ? Color.FromArgb(35,47,65) : hovered ? Ui.SurfaceHi : Ui.Surface;
+            border = selected ? Tone : off ? Ui.Border : hovered ? Color.FromArgb(70,90,116) : Color.FromArgb(52,68,90);
+            name = off ? Ui.Faint : selected ? Tone : Ui.Ink;
+            line = off ? Ui.Faint : Ui.Muted;
+        }
+        public Rectangle CaptionArea(float s) { int pad = (int)(20 * s); return Rectangle.FromLTRB(pad, pad + (int)(46 * s) + (int)(10 * s) + (int)(34 * s) + (int)(4 * s), Width - pad, Height - 6); }
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            Graphics g = args.Graphics; g.Clear(Ui.Outer(this)); g.SmoothingMode = SmoothingMode.AntiAlias;
+            float s = g.DpiX / 96f; Color fill, border, name, line; Colours(out fill, out border, out name, out line);
+            using (GraphicsPath path = Ui.Round(new RectangleF(1, 1, Width - 3, Height - 3), 14 * s))
+            using (Brush brush = new SolidBrush(fill)) using (Pen pen = new Pen(border, selected ? 2f : 1f)) { g.FillPath(brush, path); g.DrawPath(pen, path); }
+            int pad = (int)(20 * s), disc = (int)(46 * s);
+            Color mark = Enabled || selected ? Tone : Ui.Faint;
+            using (Brush halo = new SolidBrush(Color.FromArgb(40, mark))) g.FillEllipse(halo, pad, pad, disc, disc);
+            Font icons = Ui.Icons(17);
+            if (icons != null) { TextRenderer.DrawText(g, Glyph, icons, new Rectangle(pad, pad, disc, disc), mark, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding); icons.Dispose(); }
+            if (selected)
+                using (Font small = new Font(Ui.TextFont, 9.5f, FontStyle.Bold))
+                    TextRenderer.DrawText(g, "● " + badge, small, new Rectangle(pad + disc, pad, Width - pad * 2 - disc, disc), Tone, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPadding);
+            int top = pad + disc + (int)(10 * s), high = (int)(34 * s);
+            using (Font big = new Font(Ui.TextFont, 17f, FontStyle.Bold))
+                TextRenderer.DrawText(g, Text, big, new Rectangle(pad, top, Width - pad * 2, high), name, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            using (Font small = new Font(Ui.TextFont, 10f))
+                TextRenderer.DrawText(g, caption, small, CaptionArea(s), line, TextFormatFlags.WordBreak | TextFormatFlags.Left | TextFormatFlags.NoPadding);
+            if (Focused && ShowFocusCues)
+                using (Pen focus = new Pen(Color.FromArgb(170, Ui.Ink)) { DashStyle = DashStyle.Dot })
+                using (GraphicsPath path = Ui.Round(new RectangleF(5, 5, Width - 11, Height - 11), 11 * s)) g.DrawPath(focus, path);
+        }
     }
 
     // Dual-axis interactive history chart: RPM on left axis, Temperature (°C) on right axis, hover crosshair tooltip, and 2m / 10m / 30m selector.
@@ -437,7 +496,7 @@ namespace VictusQuiet
                 DashboardButton btn = new DashboardButton
                 {
                     Kind = ButtonKind.Pill, Text = labels[i], Tag = sec, Selected = sec == 120,
-                    Font = new Font(Ui.TextFont, 8.5f), Size = new Size(64, 24)
+                    Font = new Font(Ui.TextFont, 9f), Size = new Size(64, 24)
                 };
                 btn.Click += delegate { WindowSeconds = sec; if (WindowChanged != null) WindowChanged(this, EventArgs.Empty); };
                 rangeButtons[i] = btn;
@@ -496,7 +555,7 @@ namespace VictusQuiet
             const float tempMin = 30f, tempMax = 90f;
 
             using (Font heading = new Font(Ui.TextFont, 10.5f, FontStyle.Bold))
-            using (Font small = new Font(Ui.TextFont, 8.5f))
+            using (Font small = new Font(Ui.TextFont, 9f))
             using (Brush ink = new SolidBrush(Ui.Ink))
             using (Brush muted = new SolidBrush(Ui.Muted))
             using (Brush faint = new SolidBrush(Ui.Faint))
@@ -504,8 +563,8 @@ namespace VictusQuiet
             {
                 g.DrawString("轉速與溫度趨勢", heading, ink, 20, card.Top + 17);
                 float left;
-                Legend(g, small, "GPU °C", Ui.Sky, Width - 20, card.Top + 19, out left, true);
-                Legend(g, small, "ACPI °C", Ui.Warn, left - 12, card.Top + 19, out left, true);
+                Legend(g, small, "顯示卡 °C", Ui.Sky, Width - 20, card.Top + 19, out left, true);
+                Legend(g, small, "主機 °C", Ui.Warn, left - 12, card.Top + 19, out left, true);
                 Legend(g, small, "風扇 2", Ui.Violet, left - 14, card.Top + 19, out left);
                 Legend(g, small, "風扇 1", Ui.Accent, left - 14, card.Top + 19, out left);
 
@@ -513,7 +572,7 @@ namespace VictusQuiet
                 {
                     float y = plot.Top + plot.Height * i / 4f;
                     g.DrawLine(grid, plot.Left, y, plot.Right, y);
-                    string mark = (ceiling * (4 - i) / 4 / 1000.0).ToString("0.#") + "k";
+                    string mark = (ceiling * (4 - i) / 4).ToString();
                     SizeF size = g.MeasureString(mark, small);
                     g.DrawString(mark, small, faint, plot.Left - 8 - size.Width, y - size.Height / 2);
 
@@ -523,12 +582,13 @@ namespace VictusQuiet
                 }
                 string agoLabel = (windowSeconds / 60) + " 分鐘前";
                 g.DrawString(agoLabel, small, faint, plot.Left - 2, plot.Bottom + 6);
-                SizeF now = g.MeasureString("現在 (滑鼠移入可查數值)", small);
-                g.DrawString("現在 (滑鼠移入可查數值)", small, faint, plot.Right - now.Width + 4, plot.Bottom + 6);
+                const string nowLabel = "現在（滑鼠移上去看數值）";
+                SizeF now = g.MeasureString(nowLabel, small);
+                g.DrawString(nowLabel, small, faint, plot.Right - now.Width + 4, plot.Bottom + 6);
 
                 if (visible.Count < 2)
                 {
-                    string waiting = "等待足夠的即時讀值…";
+                    string waiting = "正在收集資料…";
                     SizeF size = g.MeasureString(waiting, small);
                     g.DrawString(waiting, small, muted, plot.Left + (plot.Width - size.Width) / 2, plot.Top + (plot.Height - size.Height) / 2);
                     return;
@@ -576,8 +636,8 @@ namespace VictusQuiet
                     using (Brush d2 = new SolidBrush(Ui.Violet)) g.FillEllipse(d2, cx - 4, second[best].Y - 4, 8, 8);
 
                     int secAgo = Math.Max(0, (int)Math.Round((latest - s.At).TotalSeconds));
-                    string tip = (secAgo == 0 ? "現在" : secAgo + " 秒前") + "  |  風扇 " + s.First + " / " + s.Second + " RPM"
-                        + (Double.IsNaN(s.Zone) ? "" : "  ·  ACPI " + s.Zone.ToString("0") + "°C  ·  GPU " + s.Gpu.ToString("0") + "°C");
+                    string tip = (secAgo == 0 ? "現在" : secAgo + " 秒前") + "　風扇 " + s.First + "／" + s.Second + " 轉"
+                        + (Double.IsNaN(s.Zone) ? "" : "　主機 " + s.Zone.ToString("0") + "°C　顯示卡 " + s.Gpu.ToString("0") + "°C");
                     SizeF tipSize = g.MeasureString(tip, small);
                     float boxW = tipSize.Width + 18, boxH = tipSize.Height + 10;
                     float boxX = Math.Max(plot.Left + 4, Math.Min(plot.Right - boxW - 4, cx - boxW / 2));
@@ -630,7 +690,7 @@ namespace VictusQuiet
             Func<float, float> tx = t => plot.Left + Math.Max(0f, Math.Min(1f, (t - minT) / (maxT - minT))) * plot.Width;
             Func<float, float> ty = lv => plot.Bottom - Math.Max(0f, Math.Min(1f, (lv - minL) / (maxL - minL))) * plot.Height;
 
-            using (Font small = new Font(Ui.TextFont, 8f))
+            using (Font small = new Font(Ui.TextFont, 9f))
             using (Brush faint = new SolidBrush(Ui.Faint))
             using (Brush muted = new SolidBrush(Ui.Muted))
             using (Brush ink = new SolidBrush(Ui.Ink))
@@ -668,7 +728,8 @@ namespace VictusQuiet
                 pts.Add(new PointF(xHand, ty(curLv)));
                 using (Pen limitPen = new Pen(Color.FromArgb(180, Ui.Danger), 1.5f) { DashStyle = DashStyle.Dash })
                     g.DrawLine(limitPen, xHand, plot.Top, xHand, plot.Bottom);
-                g.DrawString("85°原廠", small, new SolidBrush(Ui.Danger), xHand - 34, plot.Bottom + 3);
+                string limit = FanLevels.HandBackZone + "° 交給筆電";
+                using (Brush red = new SolidBrush(Ui.Danger)) g.DrawString(limit, small, red, Math.Min(Width - g.MeasureString(limit, small).Width - 2, xHand - 34), plot.Bottom + 3);
 
                 if (pts.Count >= 2)
                 {
@@ -687,10 +748,11 @@ namespace VictusQuiet
                     using (Brush glow = new SolidBrush(Color.FromArgb(75, dotColor))) g.FillEllipse(glow, dx - 8, dy - 8, 16, 16);
                     using (Brush dot = new SolidBrush(dotColor)) g.FillEllipse(dot, dx - 4, dy - 4, 8, 8);
                     using (Pen ring = new Pen(Ui.Ink, 1.4f)) g.DrawEllipse(ring, dx - 4, dy - 4, 8, 8);
-                    string badge = "目前等效 " + eff.ToString("0") + "°C → " + (dotLv * 100) + " RPM";
+                    bool tooHot = !IsQuietActive && (LiveZone >= FanLevels.StartZone || LiveGpu >= FanLevels.StartGpu);
+                    string badge = tooHot ? "現在太熱，還不能安靜" : (IsQuietActive ? "現在 " : "改用安靜會是 ") + Words.Rpm(dotLv);
                     SizeF bsz = g.MeasureString(badge, small);
                     float bx = Math.Max(plot.Left + 2, Math.Min(plot.Right - bsz.Width - 6, dx - bsz.Width / 2));
-                    float by = Math.Max(plot.Top, dy - bsz.Height - 7);
+                    float by = dy - bsz.Height - 9 >= plot.Top - 4 ? dy - bsz.Height - 9 : dy + 11;
                     using (Brush bf = new SolidBrush(Color.FromArgb(210, 15, 22, 33))) g.FillRectangle(bf, bx - 2, by, bsz.Width + 4, bsz.Height);
                     g.DrawString(badge, small, ink, bx, by);
                 }
@@ -796,7 +858,7 @@ namespace VictusQuiet
             Panel head = new Panel { Dock = DockStyle.Top, Height = 28 };
             Font icons = Ui.Icons(13);
             head.Controls.Add(new Label { Text = target.Name, Dock = DockStyle.Fill, Padding = new Padding(0, 0, 6, 0), Font = new Font(Ui.TextFont, 12, FontStyle.Bold), ForeColor = Ui.Ink, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true });
-            head.Controls.Add(new Label { Text = target.Kind, Dock = DockStyle.Right, Width = 180, ForeColor = Ui.Muted, Font = new Font(Ui.TextFont, 9), TextAlign = ContentAlignment.MiddleRight });
+            head.Controls.Add(new Label { Text = target.Kind, Dock = DockStyle.Right, Width = 90, ForeColor = Ui.Muted, Font = new Font(Ui.TextFont, 9), TextAlign = ContentAlignment.MiddleRight });
             if (icons != null) head.Controls.Add(new Label { Text = target.Internal ? "" : "", Font = icons, ForeColor = Ui.Warn, Dock = DockStyle.Left, Width = 30, TextAlign = ContentAlignment.MiddleLeft });
             Controls.Add(note); Controls.Add(presets); Controls.Add(gap); Controls.Add(slider); Controls.Add(value); Controls.Add(head);
             apply.Tick += delegate { apply.Stop(); Push(); };
@@ -844,23 +906,28 @@ namespace VictusQuiet
         int previewRunning;
         static readonly string logFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VictusControlCenter","紀錄.txt");
         readonly AppSettings settings;
-        readonly Panel[] pages = new Panel[4];
-        readonly DashboardButton[] navigation = new DashboardButton[4];
+        readonly Panel[] pages = new Panel[5];
+        readonly DashboardButton[] navigation = new DashboardButton[5];
         readonly List<DisplayTarget> displays = new List<DisplayTarget>();
         readonly List<BrightnessCard> brightnessCards = new List<BrightnessCard>();
         Panel displayHost;
         Label displayNote;
         DashboardButton rescan, syncToggle, closeToTrayToggle, autoStartToggle;
         bool displaysLoaded, scanning;
-        readonly List<Button> quietButtons = new List<Button>(), autoButtons = new List<Button>();
+        readonly List<Button> autoButtons = new List<Button>();
+        // Home page: one sentence, three choices, one line of numbers.
+        readonly RoundPanel hero;
+        readonly Label headline, detail, homeNumbers;
+        readonly ModeCard quietCard, autoCard, boostCard;
+        readonly Panel footer;
+        Feeling feeling = Feeling.Neutral;
         readonly DashboardButton[] presetButtons = new DashboardButton[3];
         int selectedLevel = FanLevels.Quiet;
         ValueSlider speedSlider; Label speedValue, speedZone, speedNote; DashboardButton applySpeed;
         QuietCurveChart curveChart;
         readonly List<string> events = new List<string>();
-        readonly Label title, subtitle, connection, fan1, fan2, zone, gpu, load, currentMode, countdown, controlMode, controlTimer, status, refreshed;
+        readonly Label title, subtitle, connection, fan1, fan2, zone, gpu, load, controlMode, controlTimer, status, refreshed;
         readonly Button admin;
-        readonly SessionProgress sessionProgress;
         readonly MeterBar zoneBar, gpuBar;
         readonly FanHistory history;
         readonly TextBox eventLog;
@@ -870,6 +937,31 @@ namespace VictusQuiet
         ToolStripMenuItem trayHeader, trayQuiet, trayBalanced, trayBoost, trayAuto;
         Icon dynamicTrayIcon;
 
+        static Color ToneOf(Feeling feeling)
+        {
+            switch (feeling)
+            {
+                case Feeling.Calm: return Ui.Accent;
+                case Feeling.Warm: case Feeling.Loud: return Ui.Warn;
+                case Feeling.Hot: return Ui.Hot;
+                case Feeling.Working: return Ui.Sky;
+                case Feeling.Problem: return Ui.Danger;
+                default: return Ui.Muted;
+            }
+        }
+        static string GlyphOf(Feeling feeling)
+        {
+            switch (feeling)
+            {
+                case Feeling.Calm: return "\uE73E";
+                case Feeling.Warm: case Feeling.Hot: return "\uE9CA";
+                case Feeling.Loud: return "\uE945";
+                case Feeling.Working: return "\uE895";
+                case Feeling.Problem: return "\uE7BA";
+                default: return "\uE946";
+            }
+        }
+
         // Header line and check marks follow the live state each time the menu opens.
         public void RefreshTrayMenu()
         {
@@ -878,25 +970,25 @@ namespace VictusQuiet
             int target = session == null ? (preview ? FanLevels.Quiet : 0) : session.TargetLevel;
             int running = session == null ? target : session.Level;
             FanSample data = session == null ? (preview ? new FanSample(58, 47, 12, 8, 18, 18) : null) : session.Latest;
-            bool manual = mode == CoolingMode.Quiet;
-            string state = mode == CoolingMode.RecoveryFailed ? "恢復待確認"
-                : !manual ? "原廠自動散熱"
-                : (FanLevels.IsBoost(target) ? "加強散熱 " : target == FanLevels.Quiet ? "安靜模式 " : "低速 ") + FanLevels.Rpm(running) + " RPM";
-            string temps = data == null || !data.Valid ? "" : " · 熱區 " + data.ZoneC.ToString("0") + "° · GPU " + data.GpuC.ToString("0") + "°";
+            bool manual = mode == CoolingMode.Quiet, waiting = session != null && session.WaitingToResume;
+            PlainStatus plain = PlainStatus.Describe(connected, data, mode, target, running, waiting, "");
             TrayRow head = (TrayRow)trayHeader.Tag;
-            head.Subtitle = !connected ? "尚未取得管理員權限" : state + temps;
-            head.Tone = mode == CoolingMode.RecoveryFailed ? Ui.Danger : manual ? (FanLevels.IsBoost(target) ? Ui.Warn : Ui.Accent) : Ui.Muted;
-            trayQuiet.Checked = manual && target == FanLevels.Quiet;
+            head.Subtitle = plain.Headline + (connected && data != null && data.Valid ? " · 主機 " + Words.Degrees(data.ZoneC) : "");
+            head.Tone = ToneOf(plain.Feeling);
+            trayQuiet.Checked = waiting || (manual && target == FanLevels.Quiet);
             trayBalanced.Checked = manual && target == 25;
-            trayBoost.Checked = manual && target == FanLevels.Maximum;
-            trayAuto.Checked = mode == CoolingMode.Automatic && connected;
-            foreach (ToolStripMenuItem item in new[] { trayQuiet, trayBalanced, trayBoost }) item.Enabled = connected && !busy && mode != CoolingMode.RecoveryFailed;
-            trayAuto.Enabled = connected && !busy && (session == null || session.NeedsRecovery || mode == CoolingMode.Automatic);
+            trayBoost.Checked = manual && FanLevels.IsBoost(target);
+            trayAuto.Checked = mode == CoolingMode.Automatic && connected && !waiting;
+            foreach (ToolStripMenuItem item in new[] { trayQuiet, trayBalanced, trayBoost }) item.Enabled = connected && !acting && mode != CoolingMode.RecoveryFailed;
+            trayAuto.Enabled = connected && !acting;
         }
         HpQuietDevice device;
         ProcessRecoveryGuard guard;
         QuietSession session;
-        bool busy, allowClose, closePending, forceExit, trayHintShown;
+        // busy: any hardware call is running, polls included. acting: the user asked for something and it is not done yet.
+        bool busy, acting, allowClose, closePending, forceExit, trayHintShown, pollError;
+        Action queued;
+        DateTime errorAt;
         string error = "", loggedStatus = "";
         int tickCount;
 
@@ -943,12 +1035,12 @@ namespace VictusQuiet
             else if (m.Msg == WM_HOTKEY)
             {
                 int id = m.WParam.ToInt32();
-                if (id == HOTKEY_QUIET && session != null && !busy)
+                if (id == HOTKEY_QUIET && session != null)
                 {
                     BeginInvoke(new Action(async delegate
                     {
-                        if (session.Mode == CoolingMode.Quiet) await Run(delegate { session.Restore("快捷鍵切換：已恢復原廠自動散熱。"); });
-                        else await Run(delegate { session.Enable(Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, settings.SelectedLevel))); });
+                        if (session.Mode == CoolingMode.Quiet) await ChooseAutomatic("已用快捷鍵改成自動。");
+                        else await Choose(Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, settings.SelectedLevel)));
                     }));
                 }
                 else if (id == HOTKEY_BRIGHT_UP || id == HOTKEY_BRIGHT_DOWN)
@@ -975,13 +1067,13 @@ namespace VictusQuiet
             trayHeader = new ToolStripMenuItem("Victus 控制中心") { AutoSize = false, Size = new Size(300, 58), Tag = new TrayRow { Header = true } };
             trayHeader.Click += delegate { RestoreFromTray(); };
             trayMenu.Items.Add(trayHeader);
-            trayMenu.Items.Add(TrayMenuRenderer.Row("開啟控制中心", "", delegate { RestoreFromTray(); }));
+            trayMenu.Items.Add(TrayMenuRenderer.Row("開啟控制中心", "\uE8A7", delegate { RestoreFromTray(); }));
             trayMenu.Items.Add(TrayMenuRenderer.Line());
-            trayQuiet = TrayMenuRenderer.Row("安靜模式", "", async delegate { if (session != null) await Run(delegate { session.Enable(FanLevels.Quiet); }); }, "1800 RPM");
-            trayBalanced = TrayMenuRenderer.Row("平衡低速", "", async delegate { if (session != null) await Run(delegate { session.Enable(25); }); }, "2500 RPM");
-            trayBoost = TrayMenuRenderer.Row("最大散熱", "", async delegate { if (session != null) await Run(delegate { session.Enable(FanLevels.Maximum); }); }, "5000 RPM");
-            trayAuto = TrayMenuRenderer.Row("原廠自動散熱", "", async delegate { if (session != null) await Run(delegate { session.Restore("已從系統匣恢復原廠自動散熱。"); }); }, "BIOS");
-            trayMenu.Items.AddRange(new ToolStripItem[] { trayQuiet, trayBalanced, trayBoost, trayAuto, TrayMenuRenderer.Line() });
+            trayQuiet = TrayMenuRenderer.Row(Words.Quiet, "\uE708", async delegate { await Choose(FanLevels.Quiet); }, Words.Rpm(FanLevels.Quiet));
+            trayBalanced = TrayMenuRenderer.Row("安靜，涼一點", "\uE9E9", async delegate { await Choose(25); }, Words.Rpm(25));
+            trayAuto = TrayMenuRenderer.Row(Words.Auto, "\uE72C", async delegate { await ChooseAutomatic("已從右下角選單改成自動。"); }, "筆電決定");
+            trayBoost = TrayMenuRenderer.Row(Words.Boost, "\uE945", async delegate { await Choose(FanLevels.Maximum); }, Words.Rpm(FanLevels.Maximum));
+            trayMenu.Items.AddRange(new ToolStripItem[] { trayQuiet, trayBalanced, trayAuto, trayBoost, TrayMenuRenderer.Line() });
             ToolStripMenuItem brightMenu = TrayMenuRenderer.Row("全部螢幕亮度", "", null);
             TrayMenuRenderer.Style(brightMenu.DropDown, 170);
             foreach (int pct in new int[] { 25, 50, 75, 100 })
@@ -992,7 +1084,7 @@ namespace VictusQuiet
             }
             trayMenu.Items.Add(brightMenu);
             trayMenu.Items.Add(TrayMenuRenderer.Line());
-            trayMenu.Items.Add(TrayMenuRenderer.Row("結束並交回原廠散熱", "", delegate { forceExit = true; Close(); }, "", Ui.Danger));
+            trayMenu.Items.Add(TrayMenuRenderer.Row("結束程式", "\uE7E8", delegate { forceExit = true; Close(); }, "風扇交回筆電", Ui.Danger));
             trayMenu.Opening += delegate { RefreshTrayMenu(); };
             TrayMenu = trayMenu;
 
@@ -1009,40 +1101,41 @@ namespace VictusQuiet
             };
             Label brand = LabelAt("VICTUS",70,24,120,28,15,Ink); brand.Font = new Font("Bahnschrift SemiBold", 16); side.Controls.Add(brand);
             side.Controls.Add(LabelAt("控制中心",71,50,120,20,9,Muted));
-            side.Controls.Add(LabelAt("功能",22,104,120,20,8,Ui.Faint));
-            string[] names = { "即時總覽", "風扇控制", "保護與紀錄", "螢幕亮度" };
-            string[] glyphs = { "", "", "", "" };
-            for (int i=0; i<4; i++)
+            string[] names = { "首頁", "調整轉速", "設定與紀錄", "螢幕亮度", "詳細數字" };
+            string[] glyphs = { "\uE80F", "\uE9E9", "\uE713", "\uE706", "\uE9D2" };
+            int[] order = { 0, 1, 3, 4, 2 };
+            for (int i=0; i<order.Length; i++)
             {
-                int page = i;
-                DashboardButton button = new DashboardButton { Kind = ButtonKind.Nav, Text = names[i], Glyph = glyphs[i], Font = new Font(Ui.TextFont, 10.5f), TextAlign = ContentAlignment.MiddleLeft, Location = new Point(12, 128 + i*52), Size = new Size(172, 44) };
-                button.Click += delegate { ShowPage(page); }; navigation[i]=button; side.Controls.Add(button);
+                int page = order[i];
+                DashboardButton button = new DashboardButton { Kind = ButtonKind.Nav, Text = names[page], Glyph = glyphs[page], Font = new Font(Ui.TextFont, 10.5f), TextAlign = ContentAlignment.MiddleLeft, Location = new Point(12, 104 + i*52), Size = new Size(172, 44) };
+                button.Click += delegate { ShowPage(page); }; navigation[page]=button; side.Controls.Add(button);
             }
-            RoundPanel identity = new RoundPanel { Dock = DockStyle.Bottom, Height = 104, BackColor = Color.FromArgb(19,27,39), BorderColor = Color.FromArgb(30,40,55), Padding = new Padding(14,10,10,8) };
-            identity.Controls.Add(new Label { Text = "HP 88F8 · BIOS F.25\r\n系統匣常駐 · 睡眠自動接管\r\n熱鍵 Ctrl+Alt+Q / ↑↓", Dock = DockStyle.Fill, ForeColor = Muted, Font = new Font(Ui.TextFont, 8.2f) });
-            identity.Controls.Add(new Label { Text = "本機智慧守護", Dock = DockStyle.Top, Height = 22, ForeColor = Ink, Font = new Font(Ui.TextFont, 9, FontStyle.Bold) });
-            Panel identityHost = new Panel { Dock = DockStyle.Bottom, Height = 120, Padding = new Padding(12,0,12,16) };
+            RoundPanel identity = new RoundPanel { Dock = DockStyle.Bottom, Height = 104, BackColor = Color.FromArgb(19,27,39), BorderColor = Color.FromArgb(30,40,55), Padding = new Padding(14,10,6,8) };
+            identity.Controls.Add(new Label { Text = "安靜／自動\r\nCtrl + Alt + Q\r\n螢幕亮度\r\nCtrl + Alt + ↑ ↓", Dock = DockStyle.Fill, ForeColor = Muted, Font = new Font(Ui.TextFont, 9f) });
+            identity.Controls.Add(new Label { Text = "快捷鍵", Dock = DockStyle.Top, Height = 22, ForeColor = Ink, Font = new Font(Ui.TextFont, 9.5f, FontStyle.Bold) });
+            Panel identityHost = new Panel { Dock = DockStyle.Bottom, Height = 136, Padding = new Padding(12,0,12,16) };
             identityHost.Controls.Add(identity); identity.Dock = DockStyle.Fill; side.Controls.Add(identityHost);
             Controls.Add(side);
 
             Panel main = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28,22,28,16) };
             Controls.Add(main); main.BringToFront();
             Panel header = new Panel { Dock = DockStyle.Top, Height = 84 };
-            title = LabelAt("即時總覽",0,0,520,40,21,Ink); title.Font = new Font(Ui.TextFont, 21, FontStyle.Bold);
-            subtitle = LabelAt("查看即時狀態，快速切換已驗證的安靜模式。",2,46,560,26,10,Muted);
-            connection = LabelAt("尚未取得控制權限",0,0,260,24,9,Muted); connection.TextAlign = ContentAlignment.MiddleRight;
-            admin = new DashboardButton { Kind = ButtonKind.Primary, Text = "取得管理員權限", Glyph = "", Font = new Font(Ui.TextFont, 10), Size = new Size(190,38) };
-            DashboardButton hideTrayBtn = new DashboardButton { Kind = ButtonKind.Secondary, Text = "縮小常駐系統匣", Glyph = "", Font = new Font(Ui.TextFont, 9.5f), Size = new Size(154, 34) };
+            title = LabelAt("首頁",0,0,520,42,21,Ink); title.Font = new Font(Ui.TextFont, 21, FontStyle.Bold);
+            subtitle = LabelAt("",2,46,460,26,10,Muted);
+            connection = LabelAt("",0,0,260,24,9,Muted); connection.TextAlign = ContentAlignment.MiddleRight;
+            admin = new DashboardButton { Kind = ButtonKind.Primary, Text = "允許控制風扇", Glyph = "\uEA18", Font = new Font(Ui.TextFont, 10), Size = new Size(190,38) };
+            DashboardButton hideTrayBtn = new DashboardButton { Kind = ButtonKind.Secondary, Text = "縮到右下角", Glyph = "\uE921", Font = new Font(Ui.TextFont, 9.5f), Size = new Size(154, 34) };
             hideTrayBtn.Click += delegate { MinimizeToTray(); };
             header.Controls.AddRange(new Control[] { title,subtitle,connection,admin,hideTrayBtn });
-            header.Resize += delegate
+            EventHandler placeHeader = delegate
             {
                 connection.Location = new Point(header.Width-264,2);
                 admin.Location = new Point(header.Width-190,32);
                 hideTrayBtn.Location = new Point(header.Width - (admin.Visible ? 352 : 154), 34);
             };
+            header.Resize += placeHeader; admin.VisibleChanged += placeHeader;
 
-            Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 64, Padding = new Padding(0,10,0,0) };
+            footer = new Panel { Dock = DockStyle.Bottom, Height = 54, Padding = new Padding(0,10,0,0) };
             RoundPanel statusCard = new RoundPanel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(17,24,35), BorderColor = Color.FromArgb(30,40,55), Padding = new Padding(44,6,14,4) };
             statusCard.Paint += delegate(object sender, PaintEventArgs args)
             {
@@ -1050,59 +1143,86 @@ namespace VictusQuiet
                 TextRenderer.DrawText(args.Graphics, "", icons, new Rectangle(14,0,24,statusCard.Height), Muted, TextFormatFlags.VerticalCenter|TextFormatFlags.Left);
                 icons.Dispose();
             };
-            status = new Label { Text = "開啟面板不會直接改變風扇。", Dock = DockStyle.Fill, ForeColor = Muted, Font = new Font(Ui.TextFont, 9), TextAlign = ContentAlignment.MiddleLeft };
+            status = new Label { Text = "打開這個視窗不會改變風扇。", Dock = DockStyle.Fill, ForeColor = Muted, Font = new Font(Ui.TextFont, 9.5f), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
             statusCard.Controls.Add(status); footer.Controls.Add(statusCard);
             Panel host = new Panel { Dock = DockStyle.Fill };
             main.Controls.Add(host); main.Controls.Add(footer); main.Controls.Add(header);
-            for(int i=0;i<4;i++) { pages[i]=new Panel { Dock=DockStyle.Fill }; host.Controls.Add(pages[i]); }
+            for(int i=0;i<pages.Length;i++) { pages[i]=new Panel { Dock=DockStyle.Fill }; host.Controls.Add(pages[i]); }
             BuildDisplayPage(pages[3]);
 
-            // Overview: live metric cards, dual-axis interactive history and quick controls.
+            // Home: is it quiet, is it hot, and the three choices.
+            hero=new RoundPanel { Dock=DockStyle.Fill, Radius=16 };
+            headline=new Label { Font=new Font(Ui.TextFont,27,FontStyle.Bold), ForeColor=Ink, TextAlign=ContentAlignment.BottomLeft, AutoEllipsis=true };
+            detail=new Label { Font=new Font(Ui.TextFont,13), ForeColor=Muted, TextAlign=ContentAlignment.TopLeft };
+            hero.Controls.Add(headline); hero.Controls.Add(detail);
+            hero.Resize+=delegate
+            {
+                float s=DeviceDpi/96f; int left=(int)(186*s), width=Math.Max(10,hero.Width-left-(int)(24*s)), middle=hero.Height/2;
+                headline.Bounds=new Rectangle(left,middle-(int)(64*s),width,(int)(62*s));
+                detail.Bounds=new Rectangle(left+(int)(4*s),middle+(int)(6*s),width,(int)(78*s));
+            };
+            hero.Paint+=delegate(object sender,PaintEventArgs args)
+            {
+                Graphics g=args.Graphics; g.SmoothingMode=SmoothingMode.AntiAlias; float s=g.DpiX/96f; Color tone=ToneOf(feeling);
+                int size=(int)(116*s), x=(int)(38*s), y=(hero.Height-size)/2;
+                using(Brush halo=new SolidBrush(Color.FromArgb(38,tone)))g.FillEllipse(halo,x,y,size,size);
+                using(Pen ring=new Pen(Color.FromArgb(150,tone),2f*s))g.DrawEllipse(ring,x,y,size,size);
+                Font icons=Ui.Icons(42); if(icons==null)return;
+                TextRenderer.DrawText(g,GlyphOf(feeling),icons,new Rectangle(x,y,size,size),tone,TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPadding);
+                icons.Dispose();
+            };
+            quietCard=new ModeCard { Text=Words.Quiet, Glyph="\uE708", Tone=Ui.Accent, Margin=new Padding(0,0,7,0) };
+            quietCard.Click+=async delegate { await Choose(FanLevels.Quiet); };
+            autoCard=new ModeCard { Text=Words.Auto, Glyph="\uE72C", Tone=Ui.Sky, Margin=new Padding(7,0,7,0), Caption="筆電自己決定轉速，可能較吵。" };
+            autoCard.Click+=async delegate { await ChooseAutomatic("已改成自動，風扇交回筆電。"); };
+            boostCard=new ModeCard { Text=Words.Boost, Glyph="\uE945", Tone=Ui.Warn, Margin=new Padding(7,0,0,0), Caption="很熱或玩遊戲時用，聲音比較大。" };
+            boostCard.Click+=async delegate { await Choose(FanLevels.Maximum); };
+            TableLayoutPanel choices=Grid(3); choices.Dock=DockStyle.Bottom; choices.Height=190; choices.Padding=new Padding(0,14,0,0);
+            choices.Controls.Add(quietCard,0,0); choices.Controls.Add(autoCard,1,0); choices.Controls.Add(boostCard,2,0);
+            Panel numbersHost=new Panel { Dock=DockStyle.Bottom, Height=72, Padding=new Padding(0,14,0,0) };
+            RoundPanel numbers=new RoundPanel { Dock=DockStyle.Fill, Padding=new Padding(22,10,12,10) };
+            homeNumbers=new Label { Dock=DockStyle.Fill, Font=new Font(Ui.TextFont,11), ForeColor=Ink, TextAlign=ContentAlignment.MiddleLeft };
+            DashboardButton more=new DashboardButton { Kind=ButtonKind.Secondary, Text="看詳細數字", Glyph="\uE9D2", Font=new Font(Ui.TextFont,9.5f), Dock=DockStyle.Right, Width=138 };
+            more.Click+=delegate { ShowPage(4); };
+            numbers.Controls.Add(homeNumbers); numbers.Controls.Add(more); numbersHost.Controls.Add(numbers);
+            pages[0].Controls.Add(hero); pages[0].Controls.Add(choices); pages[0].Controls.Add(numbersHost);
+
+            // Second layer: every number and the history chart.
             TableLayoutPanel cards = Grid(4); cards.Dock=DockStyle.Top; cards.Height=126;
-            fan1=Metric(cards,0,"風扇 1","RPM · 估計",Accent,null,null);
-            fan2=Metric(cards,1,"風扇 2","RPM · 估計",Ui.Violet,null,null);
+            fan1=Metric(cards,0,"風扇 1","轉／分鐘 · 約略值",Accent,null);
+            fan2=Metric(cards,1,"風扇 2","轉／分鐘 · 約略值",Ui.Violet,null);
             zoneBar=new MeterBar { Maximum=FanLevels.HandBackZone, ThresholdColours=true };
             gpuBar=new MeterBar { Maximum=FanLevels.HandBackGpu, ThresholdColours=true };
-            zone=Metric(cards,2,"ACPI 熱區","°C · 非核心溫度",Ink,zoneBar,"85°C 恢復");
-            gpu=Metric(cards,3,"GPU 溫度","°C · NVIDIA",Ink,gpuBar,"78°C 恢復");
+            zone=Metric(cards,2,"主機溫度","°C · 上限 "+FanLevels.HandBackZone+"°C",Ink,zoneBar);
+            gpu=Metric(cards,3,"顯示卡溫度","°C · 上限 "+FanLevels.HandBackGpu+"°C",Ink,gpuBar);
             Panel summary = new Panel { Dock=DockStyle.Top, Height=38 };
-            load=LabelAt("CPU 負載 —　 GPU 負載 —",2,12,520,24,10,Muted);
-            refreshed=LabelAt("等待連線",0,12,240,24,9,Ui.Faint); refreshed.TextAlign=ContentAlignment.MiddleRight;
-            summary.Controls.AddRange(new Control[]{load,refreshed}); summary.Resize+=delegate{refreshed.Location=new Point(summary.Width-240,12);};
-            RoundPanel actions = new RoundPanel { Dock=DockStyle.Bottom, Height=114, Padding=new Padding(18,12,18,16) };
-            Panel actionRow = new Panel { Dock=DockStyle.Top, Height=34 };
-            currentMode=LabelAt("目前：原有管理方式",0,2,500,28,11,Ink); currentMode.Font=new Font(Ui.TextFont,11,FontStyle.Bold);
-            countdown=LabelAt("低速每 5 分鐘檢查一次",0,4,280,26,9,Muted); countdown.TextAlign=ContentAlignment.MiddleRight;
-            actionRow.Controls.AddRange(new Control[]{currentMode,countdown});
-            actionRow.Resize+=delegate{countdown.Location=new Point(actionRow.Width-280,4);};
-            TableLayoutPanel quick = Grid(3); quick.Dock=DockStyle.Fill;
-            Button quickQuiet=LevelButton("安靜 · 1800 RPM",FanLevels.Quiet,ButtonKind.Primary,""); quickQuiet.Margin=new Padding(0,0,6,0); quick.Controls.Add(quickQuiet,0,0);
-            Button quickBoost=LevelButton("最大散熱 · 5000 RPM",FanLevels.Maximum,ButtonKind.Secondary,""); quickBoost.Margin=new Padding(6,0,6,0); quick.Controls.Add(quickBoost,1,0);
-            Button quickAuto=AutoButton(); quickAuto.Margin=new Padding(6,0,0,0); quick.Controls.Add(quickAuto,2,0);
-            actions.Controls.Add(quick); actions.Controls.Add(actionRow);
+            load=LabelAt("",2,10,520,24,10,Muted);
+            refreshed=LabelAt("還沒有資料",0,10,240,24,9.5f,Ui.Faint); refreshed.TextAlign=ContentAlignment.MiddleRight;
+            summary.Controls.AddRange(new Control[]{load,refreshed}); summary.Resize+=delegate{refreshed.Location=new Point(summary.Width-240,10);};
+            Label meaning=new Label { Dock=DockStyle.Bottom, Height=26, ForeColor=Ui.Faint, Font=new Font(Ui.TextFont,9.5f), TextAlign=ContentAlignment.MiddleLeft,
+                Text="轉速是約略值。主機溫度來自機身裡的感應器，不是處理器核心的溫度。" };
             history=new FanHistory { Dock=DockStyle.Fill, WindowSeconds = settings.HistoryWindowSeconds };
             history.WindowChanged += delegate { settings.HistoryWindowSeconds = history.WindowSeconds; if (!preview) settings.Save(); };
-            pages[0].Controls.Add(history); pages[0].Controls.Add(actions); pages[0].Controls.Add(summary); pages[0].Controls.Add(cards);
+            pages[4].Controls.Add(history); pages[4].Controls.Add(meaning); pages[4].Controls.Add(summary); pages[4].Controls.Add(cards);
 
             // Controls: manual speed tile, visual quiet curve chart, and preset selector.
-            RoundPanel modeHead=new RoundPanel { Dock=DockStyle.Top,Height=98,Padding=new Padding(22,0,22,14) };
-            modeHead.Controls.Add(LabelAt("目前模式",22,12,300,20,9,Ui.Faint));
-            controlMode=LabelAt("原有管理方式",20,30,540,38,16.5f,Ink); controlMode.Font=new Font(Ui.TextFont,16.5f,FontStyle.Bold);
-            controlTimer=LabelAt("尚未手動設定",0,40,260,24,9.5f,Muted); controlTimer.TextAlign=ContentAlignment.MiddleRight;
+            RoundPanel modeHead=new RoundPanel { Dock=DockStyle.Top,Height=84,Padding=new Padding(22,0,22,14) };
+            modeHead.Controls.Add(LabelAt("現在",22,12,300,20,9.5f,Ui.Faint));
+            controlMode=LabelAt("",20,32,460,38,16.5f,Ink); controlMode.Font=new Font(Ui.TextFont,16.5f,FontStyle.Bold);
+            controlTimer=LabelAt("",0,40,300,24,9.5f,Muted); controlTimer.TextAlign=ContentAlignment.MiddleRight;
             modeHead.Controls.AddRange(new Control[]{controlMode,controlTimer});
-            modeHead.Resize+=delegate{controlTimer.Location=new Point(modeHead.Width-282,40);};
-            sessionProgress=new SessionProgress { Dock=DockStyle.Bottom,Height=10,Value=0 }; modeHead.Controls.Add(sessionProgress);
+            modeHead.Resize+=delegate{controlTimer.Location=new Point(modeHead.Width-322,40);};
 
             TableLayoutPanel modeTiles=Grid(2); modeTiles.Dock=DockStyle.Top; modeTiles.Height=264; modeTiles.Padding=new Padding(0,12,0,0);
             modeTiles.ColumnStyles[0].Width=60; modeTiles.ColumnStyles[1].Width=40;
             Panel speedTile=SpeedTile(); speedTile.Margin=new Padding(0,0,7,0); modeTiles.Controls.Add(speedTile,0,0);
-            Panel autoTile=ModeTile("","原廠自動管理","依溫度調整","解除本工具的手動轉速，交回 BIOS 管理散熱。",Ink,AutoButton());
+            Panel autoTile=ModeTile("\uE72C","不想自己選",Words.Auto,"轉速由筆電自己決定。改成自動後會一直維持，直到你再選別的。",Ink,AutoButton());
             autoTile.Margin=new Padding(7,0,0,0); modeTiles.Controls.Add(autoTile,1,0);
 
             Panel conditionHost=new Panel { Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0) };
             RoundPanel curveCard=new RoundPanel { Dock=DockStyle.Fill,Padding=new Padding(20,12,20,12) };
             Panel curveHead = new Panel { Dock = DockStyle.Top, Height = 30 };
-            curveHead.Controls.Add(new Label { Text = "智慧安靜曲線（低速期間升溫小幅加速，85°C / GPU 78°C 才交回原廠）", Dock = DockStyle.Fill, ForeColor = Ink, Font = new Font(Ui.TextFont, 10f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft });
+            curveHead.Controls.Add(new Label { Text = "安靜時變熱會怎麼加快", Dock = DockStyle.Fill, ForeColor = Ink, Font = new Font(Ui.TextFont, 10.5f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft });
             CurvePreset[] allPresets = { CurvePreset.Silent, CurvePreset.Balanced, CurvePreset.Cool };
             for (int i = 2; i >= 0; i--)
             {
@@ -1110,7 +1230,7 @@ namespace VictusQuiet
                 DashboardButton pb = new DashboardButton
                 {
                     Kind = ButtonKind.Pill, Text = FanLevels.PresetName(p), Selected = settings.Preset == p,
-                    Font = new Font(Ui.TextFont, 8.5f), Dock = DockStyle.Right, Width = 78
+                    Font = new Font(Ui.TextFont, 9f), Dock = DockStyle.Right, Width = 78
                 };
                 int idx = i;
                 pb.Click += delegate
@@ -1131,29 +1251,29 @@ namespace VictusQuiet
             conditionHost.Controls.Add(curveCard);
             pages[1].Controls.Add(conditionHost); pages[1].Controls.Add(modeTiles); pages[1].Controls.Add(modeHead);
 
-            // Protection details, startup/tray automation toggles, and activity log.
+            // When the fans go back to the laptop, startup/background switches, and the activity log.
             TableLayoutPanel protection=Grid(2); protection.Dock=DockStyle.Fill;
             RoundPanel rulesCard=new RoundPanel { Dock=DockStyle.Fill,Margin=new Padding(0,0,7,0),Padding=new Padding(22,16,20,14) };
             Panel toggleBox = new Panel { Dock = DockStyle.Bottom, Height = 84, Padding = new Padding(0, 6, 0, 0) };
             closeToTrayToggle = new DashboardButton
             {
                 Kind = ButtonKind.Secondary, Selected = settings.CloseToTray, Dock = DockStyle.Top, Height = 36,
-                Glyph = "", Font = new Font(Ui.TextFont, 9.5f), TextAlign = ContentAlignment.MiddleLeft,
-                Text = "關閉視窗時縮小到右下角系統匣繼續守護：" + (settings.CloseToTray ? "已開啟" : "已關閉")
+                Glyph = "\uE73F", Font = new Font(Ui.TextFont, 9.5f), TextAlign = ContentAlignment.MiddleLeft,
+                Text = KeepRunningText()
             };
             closeToTrayToggle.Click += delegate
             {
                 settings.CloseToTray = !settings.CloseToTray;
                 closeToTrayToggle.Selected = settings.CloseToTray;
-                closeToTrayToggle.Text = "關閉視窗時縮小到右下角系統匣繼續守護：" + (settings.CloseToTray ? "已開啟" : "已關閉");
+                closeToTrayToggle.Text = KeepRunningText();
                 if (!preview) settings.Save();
             };
             bool taskOn = !preview && AutoStartTask.IsEnabled();
             autoStartToggle = new DashboardButton
             {
                 Kind = ButtonKind.Secondary, Selected = taskOn, Dock = DockStyle.Bottom, Height = 36,
-                Glyph = "GS"[0].ToString() == "G" ? "" : "", Font = new Font(Ui.TextFont, 9.5f), TextAlign = ContentAlignment.MiddleLeft,
-                Text = "開機自動背景啟動（免 UAC 彈窗）：" + (taskOn ? "已開啟" : "未開啟")
+                Glyph = "\uE7E8", Font = new Font(Ui.TextFont, 9.5f), TextAlign = ContentAlignment.MiddleLeft,
+                Text = AutoStartText(taskOn)
             };
             autoStartToggle.Click += delegate
             {
@@ -1166,8 +1286,8 @@ namespace VictusQuiet
                     settings.Save();
                     bool nowOn = AutoStartTask.IsEnabled();
                     autoStartToggle.Selected = nowOn;
-                    autoStartToggle.Text = "開機自動背景啟動（免 UAC 彈窗）：" + (nowOn ? "已開啟" : "未開啟");
-                    Log(nowOn ? "已啟用開機自動背景啟動。" : "已停用開機自動背景啟動。");
+                    autoStartToggle.Text = AutoStartText(nowOn);
+                    Log(nowOn ? "已開啟：開機時自動在背景啟動。" : "已關閉：開機時自動在背景啟動。");
                 }
                 catch (Exception ex) { error = ex.Message; UpdateView(false); }
             };
@@ -1175,19 +1295,19 @@ namespace VictusQuiet
             toggleBox.Controls.Add(autoStartToggle);
             rulesCard.Controls.Add(toggleBox);
 
-            string[] restore={"ACPI 熱區達 85°C 或 GPU 達 78°C","溫度或風扇讀值失效／中斷","每 5 分鐘檢查時已高於 82°C／75°C","電腦進入睡眠前主動恢復，喚醒後自動重啟","選擇「結束並恢復原廠」時"};
-            Label backup=new Label { Dock=DockStyle.Top,Height=62,ForeColor=Accent,Text="還沒到上限時不會切回原廠：依所選安靜曲線先小幅加速（2200～3200 RPM），降溫 3°C 以上自動降回。\r\n若因高溫暫時切回原廠，降溫至 ACPI ≤ 72°C 且 GPU ≤ 67°C 後自動重回安靜。另有獨立備援程序。",TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Ui.TextFont,9f) };
+            string[] restore={"主機達 "+FanLevels.HandBackZone+"°C，或顯示卡達 "+FanLevels.HandBackGpu+"°C","讀不到溫度或風扇資料","每 5 分鐘確認時仍太熱（"+FanLevels.StartZone+"°C／"+FanLevels.StartGpu+"°C）","電腦睡眠前（醒來後會接著用）","你選「自動」，或結束程式"};
+            Label backup=new Label { Dock=DockStyle.Top,Height=74,ForeColor=Muted,Text="還沒到上限時，風扇只會稍微加快（2200～3200 轉），降溫後自己慢下來。因為太熱交回筆電後，主機降到 "+FanLevels.ResumeZone+"°C、顯示卡降到 "+FanLevels.ResumeGpu+"°C 以下就會回到安靜。",TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Ui.TextFont,9.5f) };
             rulesCard.Controls.Add(backup);
             for(int i=restore.Length-1;i>=0;i--) rulesCard.Controls.Add(RuleRow(restore[i]));
-            rulesCard.Controls.Add(CardTitle("","自動保護與常駐設定"));
+            rulesCard.Controls.Add(CardTitle("\uEA18","什麼時候會把風扇交回筆電"));
 
             RoundPanel logs=new RoundPanel { Dock=DockStyle.Fill,Margin=new Padding(7,0,0,0),Padding=new Padding(22,16,14,14) };
             eventLog=new TextBox { Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,BackColor=Surface,ForeColor=Muted,Font=new Font(Ui.TextFont,9.5f) };
             eventLog.HandleCreated+=delegate{try{SetWindowTheme(eventLog.Handle,"DarkMode_Explorer",null);}catch(Exception){}};
-            logs.Controls.Add(eventLog); logs.Controls.Add(CardTitle("","本次操作紀錄"));
+            logs.Controls.Add(eventLog); logs.Controls.Add(CardTitle("\uE81C","這次打開後的紀錄"));
             protection.Controls.Add(rulesCard,0,0); protection.Controls.Add(logs,1,0); pages[2].Controls.Add(protection);
 
-            admin.Click+=delegate { if(preview)return; try { ProcessStartInfo start=new ProcessStartInfo(Application.ExecutablePath); start.UseShellExecute=true; start.Verb="runas"; Process.Start(start); allowClose=true; Close(); } catch(Win32Exception failure) { error=failure.NativeErrorCode==1223?"已取消提升權限，未改變風扇。":failure.Message; UpdateView(false); } };
+            admin.Click+=delegate { if(preview)return; try { ProcessStartInfo start=new ProcessStartInfo(Application.ExecutablePath); start.UseShellExecute=true; start.Verb="runas"; Process.Start(start); allowClose=true; Close(); } catch(Win32Exception failure) { SetError(failure.NativeErrorCode==1223?"你取消了 Windows 的確認，風扇沒有改變。":failure.Message,false); UpdateView(false); } };
             timer=new System.Windows.Forms.Timer { Interval=2000 };
             timer.Tick+=async delegate
             {
@@ -1204,7 +1324,7 @@ namespace VictusQuiet
                 if(Width>screen.Width || Height>screen.Height) { Size=new Size(Math.Min(Width,screen.Width),Math.Min(Height,screen.Height)); Location=screen.Location; }
                 if(preview) { PaintPreview(); return; }
                 TopMost = true; Activate(); TopMost = false;
-                Log("控制面板已開啟。");
+                Log("控制中心已打開。");
                 if(!Program.IsAdmin())
                 {
                     if (!settings.AutoStartConfigured) { try { AutoStartTask.SetEnabled(true, Application.ExecutablePath); } catch (Exception) { } }
@@ -1228,7 +1348,7 @@ namespace VictusQuiet
                                 BeginInvoke(new Action(delegate
                                 {
                                     autoStartToggle.Selected = nowOn;
-                                    autoStartToggle.Text = "開機自動背景啟動（免 UAC 彈窗）：" + (nowOn ? "已開啟" : "未開啟");
+                                    autoStartToggle.Text = AutoStartText(nowOn);
                                 }));
                             }
                         }
@@ -1264,7 +1384,7 @@ namespace VictusQuiet
                 if(busy){args.Cancel=true;closePending=true;return;}
                 if(session==null || !session.NeedsRecovery)return;
                 args.Cancel=true;timer.Stop();
-                await Run(delegate{session.Restore("已恢復自動散熱，可以關閉。");});
+                await Run(delegate{session.Restore("風扇已交回筆電，可以關閉。");});
                 if(!session.NeedsRecovery){allowClose=true;Close();}else timer.Start();
             };
             FormClosed+=delegate
@@ -1291,19 +1411,19 @@ namespace VictusQuiet
                 timer.Stop();
                 if (session.NeedsRecovery)
                 {
-                    await Run(delegate { session.Restore("系統進入睡眠，已暫時交回原廠散熱。", true); });
+                    await Run(delegate { session.Restore("電腦要睡眠了，風扇先交回筆電。", true); });
                 }
             }
             else if (e.Mode == PowerModes.Resume)
             {
-                Log("系統自睡眠喚醒，等待感測器穩定後自動接管…");
+                Log("電腦醒來了，等溫度讀值穩定後繼續。");
                 await Task.Delay(3000);
                 if (IsDisposed) return;
                 await Run(delegate
                 {
                     session.Poll();
                     int resumeLevel = Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, settings.SelectedLevel));
-                    if (settings.AutoQuiet && session.Latest != null && session.Latest.Valid && FanLevels.LowSpeedBlocker(session.Latest) == null)
+                    if (settings.AutoQuiet && !session.StayAutomatic && session.Latest != null && session.Latest.Valid && FanLevels.LowSpeedBlocker(session.Latest) == null)
                     {
                         try { session.Enable(resumeLevel); } catch (Exception) { }
                     }
@@ -1320,7 +1440,7 @@ namespace VictusQuiet
             if (!trayHintShown && tray != null)
             {
                 trayHintShown = true;
-                tray.ShowBalloonTip(2500, "Victus 控制中心仍在背景守護", "雙擊右下角圖示可叫出視窗；右鍵可快速切換風扇與螢幕亮度。", ToolTipIcon.Info);
+                tray.ShowBalloonTip(2500, "Victus 控制中心還在右下角", "雙擊圖示可以打開；按右鍵可以換風扇模式、調螢幕亮度。", ToolTipIcon.Info);
             }
         }
 
@@ -1332,11 +1452,11 @@ namespace VictusQuiet
             Activate();
         }
 
-        void UpdateTrayBadge(FanSample data, CoolingMode state, int level, int running)
+        void UpdateTrayBadge(FanSample data, CoolingMode state, int level, int running, string headline)
         {
             if (preview || tray == null) return;
-            string tip = data == null ? "Victus 控制中心（未連線）"
-                : "Victus · " + ModeName(state, level, running) + "\r\n風扇 " + (data.Fan1 * 100) + "/" + (data.Fan2 * 100) + " RPM · ACPI " + Value(data.ZoneC) + "°C · GPU " + Value(data.GpuC) + "°C";
+            string tip = data == null ? "Victus 控制中心\r\n" + headline
+                : headline + "\r\n主機 " + Words.Degrees(data.ZoneC) + "、顯示卡 " + Words.Degrees(data.GpuC) + "、風扇約 " + Words.Rpm(Math.Max(data.Fan1, data.Fan2));
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             tray.Text = tip;
 
@@ -1387,18 +1507,17 @@ namespace VictusQuiet
             for(int i=0;i<columns;i++)table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/columns));
             table.RowStyles.Add(new RowStyle(SizeType.Percent,100));return table;
         }
-        Label Metric(TableLayoutPanel parent,int column,string name,string unit,Color color,MeterBar bar,string limit)
+        Label Metric(TableLayoutPanel parent,int column,string name,string unit,Color color,MeterBar bar)
         {
             RoundPanel card=new RoundPanel{Dock=DockStyle.Fill,Margin=new Padding(column==0?0:6,0,column==3?0:6,0),Padding=new Padding(16,13,16,11)};
             Panel head=new Panel{Dock=DockStyle.Top,Height=22};
             head.Controls.Add(new Label{Text=name,Dock=DockStyle.Fill,ForeColor=Muted,Font=new Font(Ui.TextFont,9.5f)});
-            if(limit!=null)head.Controls.Add(new Label{Text=limit,Dock=DockStyle.Right,Width=80,ForeColor=Ui.Faint,Font=new Font(Ui.TextFont,8.5f),TextAlign=ContentAlignment.TopRight});
             card.Controls.Add(head);
             Label value=new Label{Text="—",Dock=DockStyle.Fill,Font=Ui.Numbers(23),ForeColor=color,TextAlign=ContentAlignment.MiddleLeft};
             card.Controls.Add(value);value.BringToFront();
             if(bar!=null){bar.Dock=DockStyle.Bottom;bar.Height=12;card.Controls.Add(bar);}
             else card.Controls.Add(new Panel{Dock=DockStyle.Bottom,Height=12});
-            card.Controls.Add(new Label{Text=unit,Dock=DockStyle.Bottom,Height=19,Font=new Font(Ui.TextFont,8.5f),ForeColor=Ui.Faint});
+            card.Controls.Add(new Label{Text=unit,Dock=DockStyle.Bottom,Height=20,Font=new Font(Ui.TextFont,9f),ForeColor=Ui.Faint});
             parent.Controls.Add(card,column,0);return value;
         }
         Control CardTitle(string glyph,string text)
@@ -1429,18 +1548,27 @@ namespace VictusQuiet
             settings.SelectedLevel = Math.Max(FanLevels.Minimum, Math.Min(FanLevels.LowCeiling, level));
             if (!preview) settings.Save();
         }
-        Button LevelButton(string text,int level,ButtonKind kind,string glyph)
+        string KeepRunningText() { return "關閉視窗後，留在右下角繼續保護：" + (settings.CloseToTray ? "開" : "關"); }
+        static string AutoStartText(bool on) { return "開機時自動在背景啟動：" + (on ? "開" : "關"); }
+        // Every "pick a speed" control ends up here, so the home page, tray menu and shortcut behave the same.
+        async Task Choose(int level)
         {
-            DashboardButton button=new DashboardButton{Kind=kind,Text=text,Glyph=glyph,Font=new Font(Ui.TextFont,10.5f,kind==ButtonKind.Primary?FontStyle.Bold:FontStyle.Regular),Dock=DockStyle.Fill,Margin=Padding.Empty,Tag=level};quietButtons.Add(button);
-            button.Click+=async delegate{selectedLevel=level;if(speedSlider!=null)speedSlider.Value=level;SaveLowSpeedPreference(level);if(session!=null)await Run(delegate{session.Enable(level);});};return button;
+            selectedLevel=level;if(speedSlider!=null)speedSlider.Value=level;SaveLowSpeedPreference(level);
+            if(session==null || (session.Mode==CoolingMode.Quiet && session.TargetLevel==level)){if(!preview)UpdateView(false);return;}
+            await Run(delegate{session.Enable(level);});
+        }
+        async Task ChooseAutomatic(string reason)
+        {
+            if(session==null || (session.StayAutomatic && !session.NeedsRecovery))return;
+            await Run(delegate{session.ChooseAutomatic(reason);});
         }
         Panel SpeedTile()
         {
             RoundPanel card=new RoundPanel{Dock=DockStyle.Fill,Padding=new Padding(22,16,22,16)};
             Panel head=new Panel{Dock=DockStyle.Top,Height=24};
             Font icons=Ui.Icons(12);
-            if(icons!=null)head.Controls.Add(new Label{Text="",Font=icons,ForeColor=Muted,Location=new Point(0,3),Size=new Size(24,22)});
-            head.Controls.Add(new Label{Text="手動轉速　1800～5000 RPM",ForeColor=Muted,Location=new Point(icons==null?0:26,2),Size=new Size(320,22)});
+            if(icons!=null)head.Controls.Add(new Label{Text="\uEC4A",Font=icons,ForeColor=Muted,Location=new Point(0,3),Size=new Size(24,22)});
+            head.Controls.Add(new Label{Text="自己選轉速（"+FanLevels.Rpm(FanLevels.Minimum)+"～"+FanLevels.Rpm(FanLevels.Maximum)+" 轉）",ForeColor=Muted,Location=new Point(icons==null?0:26,2),Size=new Size(320,22)});
             Panel valueRow=new Panel{Dock=DockStyle.Top,Height=38};
             speedValue=new Label{Dock=DockStyle.Fill,Font=new Font(Ui.TextFont,18,FontStyle.Bold),ForeColor=Accent,TextAlign=ContentAlignment.MiddleLeft};
             speedZone=new Label{Dock=DockStyle.Right,Width=150,Font=new Font(Ui.TextFont,9.5f,FontStyle.Bold),ForeColor=Accent,TextAlign=ContentAlignment.MiddleRight};
@@ -1458,16 +1586,16 @@ namespace VictusQuiet
                 preset.Click+=delegate{speedSlider.Value=level;selectedLevel=level;SaveLowSpeedPreference(level);UpdateView(false);};
                 presets.Controls.Add(preset,i,0);
             }
-            speedNote=new Label{Dock=DockStyle.Fill,ForeColor=Muted,Font=new Font(Ui.TextFont,8.8f),Padding=new Padding(0,6,0,0)};
+            speedNote=new Label{Dock=DockStyle.Fill,ForeColor=Muted,Font=new Font(Ui.TextFont,9.5f),Padding=new Padding(0,6,0,0)};
             applySpeed=new DashboardButton{Kind=ButtonKind.Primary,Text="套用",Glyph="",Font=new Font(Ui.TextFont,10.5f,FontStyle.Bold),Dock=DockStyle.Bottom,Height=38};
-            applySpeed.Click+=async delegate{int level=selectedLevel;SaveLowSpeedPreference(level);if(session!=null)await Run(delegate{session.Enable(level);});};
+            applySpeed.Click+=async delegate{await Choose(selectedLevel);};
             card.Controls.Add(speedNote);card.Controls.Add(applySpeed);card.Controls.Add(presets);card.Controls.Add(gap);card.Controls.Add(speedSlider);card.Controls.Add(valueRow);card.Controls.Add(head);
             return card;
         }
         Button AutoButton()
         {
-            DashboardButton button=new DashboardButton{Kind=ButtonKind.Secondary,Text="恢復自動散熱",Glyph="",Font=new Font(Ui.TextFont,10.5f),Dock=DockStyle.Fill,Margin=Padding.Empty};autoButtons.Add(button);
-            button.Click+=async delegate{if(session!=null)await Run(delegate{session.Restore("已恢復原廠自動散熱。");});};return button;
+            DashboardButton button=new DashboardButton{Kind=ButtonKind.Secondary,Text="改成自動",Glyph="\uE72C",Font=new Font(Ui.TextFont,10.5f),Dock=DockStyle.Fill,Margin=Padding.Empty};autoButtons.Add(button);
+            button.Click+=async delegate{await ChooseAutomatic("已改成自動，風扇交回筆電。");};return button;
         }
         Panel ModeTile(string glyph,string heading,string value,string description,Color valueColor,Button button)
         {
@@ -1477,22 +1605,24 @@ namespace VictusQuiet
             if(icons!=null)head.Controls.Add(new Label{Text=glyph,Font=icons,ForeColor=Muted,Location=new Point(0,3),Size=new Size(24,22)});
             head.Controls.Add(new Label{Text=heading,ForeColor=Muted,Location=new Point(icons==null?0:26,2),Size=new Size(300,22)});
             Label large=new Label{Text=value,Dock=DockStyle.Top,Height=42,Font=new Font(Ui.TextFont,18,FontStyle.Bold),ForeColor=valueColor};
-            Label text=new Label{Text=description,Dock=DockStyle.Fill,ForeColor=Muted,Padding=new Padding(0,4,0,0),Font=new Font(Ui.TextFont,9f)};
+            Label text=new Label{Text=description,Dock=DockStyle.Fill,ForeColor=Muted,Padding=new Padding(0,4,0,0),Font=new Font(Ui.TextFont,9.5f)};
             button.Dock=DockStyle.Bottom;button.Height=38;
             card.Controls.Add(text);card.Controls.Add(button);card.Controls.Add(large);card.Controls.Add(head);return card;
         }
         void ShowPage(int index)
         {
-            string[] titles={"即時總覽","風扇控制","保護與紀錄","螢幕亮度"};
-            string[] descriptions={"查看即時轉速與溫度雙軸趨勢，快速切換安靜、最大散熱或原廠自動。","在 1800～5000 RPM 之間選擇轉速與智慧安靜曲線，或交回原廠自動管理。","設定系統匣常駐、開機免 UAC 自動啟動，並檢視保護條件與操作紀錄。","同步調整內建與外接螢幕亮度、套用日夜情境，支援熱插拔自動偵測。"};
-            for(int i=0;i<4;i++){pages[i].Visible=i==index;navigation[i].Selected=i==index;}
+            string[] titles={"首頁","調整轉速","設定與紀錄","螢幕亮度","詳細數字"};
+            string[] descriptions={"看一眼就知道現在吵不吵、熱不熱。","想更安靜或更涼，可以自己選轉速。","決定要不要一直在背景保護，也能看剛才發生什麼事。","一起調整筆電和外接螢幕的亮度。","溫度、轉速和最近的變化。"};
+            for(int i=0;i<pages.Length;i++){pages[i].Visible=i==index;navigation[i].Selected=i==index;}
+            // The home page already says what is going on, so the message bar is only for the other pages.
+            footer.Visible=index!=0;
             pages[index].BringToFront();title.Text=titles[index];subtitle.Text=descriptions[index];
             if(index==3 && !displaysLoaded && !preview) { var ignored=ScanDisplays(); }
         }
         void BuildDisplayPage(Panel page)
         {
             Panel bar=new Panel{Dock=DockStyle.Top,Height=88};
-            displayNote=LabelAt("尚未偵測螢幕",2,8,520,24,10,Muted);
+            displayNote=LabelAt("還沒有找螢幕",2,8,520,24,10,Muted);
             rescan=new DashboardButton{Kind=ButtonKind.Secondary,Text="重新偵測",Glyph="",Font=new Font(Ui.TextFont,9.5f),Size=new Size(124,34)};
             rescan.Click+=async delegate{await ScanDisplays();};
 
@@ -1520,8 +1650,8 @@ namespace VictusQuiet
             bar.Resize+=delegate{rescan.Location=new Point(bar.Width-124,4);};
             displayHost=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
             displayHost.Resize+=delegate{LayoutDisplays();};
-            Label hint=new Label{Dock=DockStyle.Bottom,Height=30,ForeColor=Ui.Faint,Font=new Font(Ui.TextFont,9),TextAlign=ContentAlignment.MiddleLeft,
-                Text="支援外接螢幕插拔自動偵測與全域熱鍵（Ctrl+Alt+↑/↓ 調亮度、Ctrl+Alt+Q 切安靜）。外接螢幕需開啟 DDC/CI。"};
+            Label hint=new Label{Dock=DockStyle.Bottom,Height=30,ForeColor=Ui.Faint,Font=new Font(Ui.TextFont,9.5f),TextAlign=ContentAlignment.MiddleLeft,
+                Text="外接螢幕調不動時，請到螢幕自己的選單打開「DDC/CI」，再按「重新偵測」。"};
             page.Controls.Add(displayHost); page.Controls.Add(hint); page.Controls.Add(bar);
         }
         async Task ApplySceneBrightness(int internalPct, int externalPct)
@@ -1582,66 +1712,77 @@ namespace VictusQuiet
             try{found=await Task.Run(delegate{return DisplayBrightness.Discover();});}catch(Exception error){failure=error.Message;}
             if(IsDisposed){if(found!=null)foreach(DisplayTarget display in found)display.Dispose();return;}
             ShowDisplays(found??new List<DisplayTarget>());
-            displayNote.Text=failure!=null?"偵測失敗："+failure:displays.Count==0?"找不到可以調整亮度的螢幕。":"找到 "+displays.Count+" 個螢幕，拖曳滑桿、按情境鈕或用 Ctrl+Alt+↑/↓ 就能調整。";
+            displayNote.Text=failure!=null?"找螢幕時出錯："+failure:displays.Count==0?"找不到可以調整亮度的螢幕。":"找到 "+displays.Count+" 個螢幕，拖曳滑桿就能調整。";
             scanning=false; rescan.Enabled=true; displaysLoaded=true;
         }
         void Log(string message)
         {
             events.Add(DateTime.Now.ToString("HH:mm:ss")+"   "+message);if(events.Count>120)events.RemoveAt(0);
             if(!preview)try{Directory.CreateDirectory(Path.GetDirectoryName(logFile));FanSample s=session==null?null:session.Latest;
-                File.AppendAllText(logFile,DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")+"  "+message+(s==null?"":"  [ACPI "+Value(s.ZoneC)+"°C GPU "+Value(s.GpuC)+"°C CPU "+Value(s.CpuLoad)+"% GPU負載 "+Value(s.GpuLoad)+"% 風扇 "+s.Fan1*100+"/"+s.Fan2*100+"]")+Environment.NewLine,Encoding.UTF8);}catch(Exception){}
+                File.AppendAllText(logFile,DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")+"  "+message+(s==null?"":"  [主機 "+Value(s.ZoneC)+"°C 顯示卡 "+Value(s.GpuC)+"°C 處理器使用 "+Value(s.CpuLoad)+"% 顯示卡使用 "+Value(s.GpuLoad)+"% 風扇 "+s.Fan1*100+"/"+s.Fan2*100+"]")+Environment.NewLine,Encoding.UTF8);}catch(Exception){}
             eventLog.Text=String.Join(Environment.NewLine+Environment.NewLine,events.ToArray());eventLog.SelectionStart=eventLog.TextLength;eventLog.ScrollToCaret();
         }
-        async Task Run(Action action,bool clearError=true)
+        void SetError(string message,bool fromPoll){error=message;pollError=fromPoll;errorAt=DateTime.UtcNow;}
+        async Task Run(Action action,bool user=true)
         {
-            if(busy)return;busy=true;if(clearError)error="";UpdateView(false);
-            try{await Task.Run(action);}catch(Exception failure){error=failure.Message;}
-            finally{busy=false;if(!IsDisposed)UpdateView(true);if(closePending && !IsDisposed){closePending=false;BeginInvoke(new Action(Close));}}
+            // A click that lands during the two-second poll waits for it instead of being dropped.
+            if(busy){if(user){queued=action;acting=true;UpdateView(false);}return;}
+            busy=true;acting=user;if(user)error="";UpdateView(false);
+            try{await Task.Run(action);if(!user && pollError)error="";}catch(Exception failure){SetError(failure.Message,!user);}
+            finally{busy=false;acting=queued!=null;if(!IsDisposed)UpdateView(true);if(closePending && !IsDisposed){closePending=false;BeginInvoke(new Action(Close));}}
+            if(queued!=null && !IsDisposed){Action next=queued;queued=null;await Run(next);}
         }
         static string Value(double value){return Double.IsNaN(value)?"—":value.ToString("0");}
         static string ModeName(CoolingMode state,int level,int running)
         {
-            if(state==CoolingMode.RecoveryFailed)return "恢復待確認";
-            if(state!=CoolingMode.Quiet)return "原有管理方式";
-            string name=level==FanLevels.Quiet?"安靜模式 · 1800 RPM":(FanLevels.IsBoost(level)?"加強散熱 · ":"低速 · ")+FanLevels.Rpm(level)+" RPM";
-            return running>level?name+"（升溫中，暫時 "+FanLevels.Rpm(running)+"）":name;
+            if(state==CoolingMode.RecoveryFailed)return "還沒確認風扇已交回筆電";
+            if(state!=CoolingMode.Quiet)return "自動，由筆電決定轉速";
+            return (FanLevels.IsBoost(level)?"強力散熱":"安靜模式")+"，目前 "+Words.Rpm(running);
         }
         bool CanApply(int level,FanSample data,CoolingMode state,int current,bool connected)
         {
-            return !busy && connected && data!=null && data.Valid && state!=CoolingMode.RecoveryFailed
+            return !acting && connected && data!=null && data.Valid && state!=CoolingMode.RecoveryFailed
                 && !(state==CoolingMode.Quiet && current==level)
                 && (FanLevels.IsBoost(level) || FanLevels.LowSpeedBlocker(data)==null);
         }
-        void Fill(FanSample data,CoolingMode state,int level,int seconds,bool timeLimited,bool needsRecovery,bool connected)
+        void Fill(FanSample data,CoolingMode state,int level,bool needsRecovery,bool waiting,bool connected)
         {
             fan1.Text=data==null?"—":(data.Fan1*100).ToString();fan2.Text=data==null?"—":(data.Fan2*100).ToString();
             zone.Text=data==null?"—":Value(data.ZoneC);gpu.Text=data==null?"—":Value(data.GpuC);
             zoneBar.Value=data==null?Double.NaN:data.ZoneC;gpuBar.Value=data==null?Double.NaN:data.GpuC;
-            load.Text=data==null?"CPU 負載 —　 GPU 負載 —":"CPU 負載 "+Value(data.CpuLoad)+"%　 GPU 負載 "+Value(data.GpuLoad)+"%";
+            load.Text=data==null?"處理器使用 —　　顯示卡使用 —":"處理器使用 "+Value(data.CpuLoad)+"%　　顯示卡使用 "+Value(data.GpuLoad)+"%";
             int running=previewRunning>0?previewRunning:session!=null && session.Mode==CoolingMode.Quiet?session.Level:level;
-            string modeName=ModeName(state,level,running);
-            Color modeColor=state==CoolingMode.RecoveryFailed?Ui.Danger:state!=CoolingMode.Quiet?Ink:FanLevels.IsBoost(level)?Ui.Warn:Accent;
-            currentMode.Text="目前："+modeName;controlMode.Text=modeName;currentMode.ForeColor=modeColor;controlMode.ForeColor=modeColor;
-            int round=session==null?1:Math.Max(1,session.Round);
-            countdown.Text=state!=CoolingMode.Quiet?"低速每 5 分鐘檢查一次":timeLimited?"第 "+round+" 輪 · "+TimeSpan.FromSeconds(seconds).ToString(@"m\:ss")+" 後檢查，符合就續轉":"不限時間 · 關閉程式時恢復自動";
-            controlTimer.Text=state==CoolingMode.Quiet?countdown.Text:"選好轉速後按「套用」。";
-            sessionProgress.Value=timeLimited?Math.Max(0,Math.Min(300,seconds)):0;
-            connection.Text=connected?"●  已取得管理員權限":"○  尚未取得控制權限";connection.ForeColor=connected?Accent:Muted;admin.Visible=!connected;admin.Enabled=!busy;
-            foreach(Button button in quietButtons)button.Enabled=CanApply((int)button.Tag,data,state,level,connected);
-            foreach(Button button in autoButtons)button.Enabled=!busy && connected && needsRecovery;
+            bool manual=state==CoolingMode.Quiet,strong=manual && FanLevels.IsBoost(level);
+
+            PlainStatus plain=PlainStatus.Describe(connected,data,state,level,running,waiting,error);
+            headline.Text=plain.Headline;detail.Text=plain.Detail;
+            if(feeling!=plain.Feeling){feeling=plain.Feeling;hero.Invalidate();}
+            homeNumbers.Text=data==null?"主機 —　　顯示卡 —　　風扇 —":"主機 "+Words.Degrees(data.ZoneC)+"　　顯示卡 "+Words.Degrees(data.GpuC)+"　　風扇約 "+Words.Rpm(Math.Max(data.Fan1,data.Fan2));
+            string hot=data==null?null:FanLevels.LowSpeedBlocker(data);
+            quietCard.Selected=waiting || (manual && !strong);autoCard.Selected=connected && state==CoolingMode.Automatic && !waiting;boostCard.Selected=strong;
+            bool ready=connected && !acting && data!=null && data.Valid && state!=CoolingMode.RecoveryFailed;
+            quietCard.Enabled=ready && (quietCard.Selected || hot==null);boostCard.Enabled=ready;
+            autoCard.Enabled=connected && !acting;
+            quietCard.Badge=waiting?"等降溫":"使用中";
+            quietCard.Caption=waiting?"降溫後會自動回到安靜。":hot!=null && !quietCard.Selected?hot:"平常用這個，變熱時才稍微加快。";
+
+            controlMode.Text=ModeName(state,level,running);controlMode.ForeColor=state==CoolingMode.RecoveryFailed?Ui.Danger:!manual?Ink:strong?Ui.Warn:Accent;
+            controlTimer.Text=strong?"會一直維持，直到你改選別的":manual?(running>level?"降溫後會降回 "+Words.Rpm(level):"變熱時會自己稍微加快"):waiting?"降溫後會自動回到安靜":"選好轉速後按「套用」";
+            connection.Text=connected?"●  可以控制風扇":"○  還不能控制風扇";connection.ForeColor=connected?Accent:Muted;admin.Visible=!connected;admin.Enabled=!acting;
+            foreach(Button button in autoButtons){button.Enabled=connected && !acting && (needsRecovery || waiting);button.Text=autoCard.Selected?"使用中":"改成自動";}
 
             bool boost=FanLevels.IsBoost(selectedLevel);
             Color tone=boost?Ui.Warn:Accent;
-            speedValue.Text=FanLevels.Rpm(selectedLevel)+" RPM";speedValue.ForeColor=tone;
-            speedZone.Text=boost?"加強散熱":"低速區 · "+FanLevels.PresetName(settings.Preset);speedZone.ForeColor=tone;speedSlider.FillColor=tone;
+            speedValue.Text=Words.Rpm(selectedLevel);speedValue.ForeColor=tone;
+            speedZone.Text=boost?"強力散熱":"安靜 · "+FanLevels.PresetName(settings.Preset);speedZone.ForeColor=tone;speedSlider.FillColor=tone;
             string blocker=boost?null:FanLevels.LowSpeedBlocker(data);
             speedNote.ForeColor=Muted;
             int[] steps = FanLevels.CurveThresholds(settings.Preset);
-            if(!connected)speedNote.Text="取得管理員權限後才能調整風扇。";
-            else if(blocker!=null){speedNote.Text="現在不能低速："+blocker+"可改用 3300 RPM 以上。";speedNote.ForeColor=Ui.Warn;}
-            else speedNote.Text=boost?"風扇只會更快，不受溫度與時間限制；結束程式時交回原廠自動。":"比原廠安靜；"+steps[0]+"°C 起小幅加速，到 85°C 才交回原廠；降溫後自動重回安靜模式。";
-            bool active=state==CoolingMode.Quiet && level==selectedLevel;
-            applySpeed.Text=active?"已套用 "+FanLevels.Rpm(selectedLevel)+" RPM":(state==CoolingMode.Quiet?"改為 ":"套用 ")+FanLevels.Rpm(selectedLevel)+" RPM";
+            if(!connected)speedNote.Text="先按右上角的「允許控制風扇」，才能改轉速。";
+            else if(blocker!=null){speedNote.Text=blocker+"現在可以選 "+FanLevels.Rpm(FanLevels.BoostFrom)+" 轉以上。";speedNote.ForeColor=Ui.Warn;}
+            else speedNote.Text=boost?"聲音比較大，會一直維持這個轉速。結束程式時風扇交回筆電。":steps[0]+"°C 起會稍微加快；到 "+FanLevels.HandBackZone+"°C 才先交給筆電散熱，降溫後自己回到安靜。";
+            bool active=manual && level==selectedLevel;
+            applySpeed.Text=active?"使用中："+Words.Rpm(selectedLevel):"套用 "+Words.Rpm(selectedLevel);
             applySpeed.Enabled=CanApply(selectedLevel,data,state,level,connected);
 
             if (curveChart != null)
@@ -1654,34 +1795,39 @@ namespace VictusQuiet
                 curveChart.LiveGpu = data == null ? Double.NaN : data.GpuC;
                 curveChart.Invalidate();
             }
-            UpdateTrayBadge(data, state, level, running);
+            UpdateTrayBadge(data, state, level, running, plain.Headline);
         }
         void UpdateView(bool record)
         {
+            // A refused click explains itself for a while, then the normal status comes back.
+            if(error.Length>0 && !pollError && session!=null && (DateTime.UtcNow-errorAt).TotalSeconds>15)error="";
             FanSample data=session==null?null:session.Latest;
-            Fill(data,session==null?CoolingMode.Automatic:session.Mode,session==null?0:session.TargetLevel,session==null?0:session.RemainingSeconds,session!=null && session.TimeLimited,session!=null && session.NeedsRecovery,Program.IsAdmin());
-            string message=error.Length>0?error:session==null?"取得管理員權限後開始監看；目前未變更風扇。":session.Status;
-            status.Text=(busy?"正在處理，請稍候…":message)+"\r\n轉速為 BIOS 等級估計；ACPI 熱區並非 CPU 核心溫度。快捷鍵 Ctrl+Alt+Q 切換安靜、Ctrl+Alt+↑/↓ 調整螢幕亮度。";
-            if(record && data!=null){history.Add(DateTime.UtcNow,data.Fan1*100,data.Fan2*100,data.ZoneC,data.GpuC);refreshed.Text="更新 "+DateTime.Now.ToString("HH:mm:ss");}
+            Fill(data,session==null?CoolingMode.Automatic:session.Mode,session==null?0:session.TargetLevel,session!=null && session.NeedsRecovery,session!=null && session.WaitingToResume,preview || Program.IsAdmin());
+            string message=error.Length>0?error:session==null?"按「允許控制風扇」後才會開始讀溫度；現在沒有改變風扇。":session.Status;
+            status.Text=acting?"正在處理，請稍等…":message;
+            if(record && data!=null){history.Add(DateTime.UtcNow,data.Fan1*100,data.Fan2*100,data.ZoneC,data.GpuC);refreshed.Text="更新於 "+DateTime.Now.ToString("HH:mm:ss");}
             if(record && message!=loggedStatus){loggedStatus=message;Log(message);}
         }
         void PaintPreview()
         {
-            bool locked=previewScene=="locked",automatic=previewScene=="auto"||previewScene=="hot";
+            // Home: quiet, warm, cooling (waiting to go quiet again), loud, auto, locked. Speed page: controls, curve, boost, hot.
+            bool locked=previewScene=="locked",waiting=previewScene=="cooling",automatic=previewScene=="auto"||previewScene=="hot"||waiting,strong=previewScene=="boost"||previewScene=="loud";
             FanSample data=locked?null:new FanSample(54,47,12,8,automatic?27:18,automatic?29:18);
-            if(previewScene=="boost"){selectedLevel=42;speedSlider.Value=42;data=new FanSample(78,56,38,2,42,42);}
-            if(previewScene=="curve"){data=new FanSample(71,52,14,6,26,26);previewRunning=26;}
+            int level=locked||automatic?0:FanLevels.Quiet;
+            if(strong){level=selectedLevel=previewScene=="loud"?FanLevels.Maximum:42;speedSlider.Value=level;data=new FanSample(78,56,38,2,level,level);}
+            if(previewScene=="curve"||previewScene=="warm"){data=new FanSample(71,52,14,6,26,26);previewRunning=26;}
             if(previewScene=="hot"){selectedLevel=25;speedSlider.Value=25;data=new FanSample(83,56,38,2,28,31);}
-            Fill(data,locked||automatic?CoolingMode.Automatic:CoolingMode.Quiet,locked||automatic?0:previewScene=="boost"?42:18,locked||automatic||previewScene=="boost"?0:272,!locked&&!automatic&&previewScene!="boost",!locked&&!automatic,!locked);
+            if(waiting)data=new FanSample(84,60,42,18,38,39);
+            Fill(data,locked||automatic?CoolingMode.Automatic:CoolingMode.Quiet,level,!locked&&!automatic,waiting,!locked);
             if(!locked)for(int i=0;i<=60;i++)history.Add(DateTime.UtcNow.AddSeconds(-120+2*i),(int)(i<38?2850+Math.Sin(i*.35)*130:1800+Math.Sin(i)*45),(int)(i<38?3000+Math.Cos(i*.32)*110:1800+Math.Cos(i)*45),i<38?63+Math.Sin(i*.2)*3:54+Math.Sin(i*.25)*1.5,i<38?52+Math.Cos(i*.2)*2:47+Math.Cos(i*.2)*1);
-            refreshed.Text=locked?"等待連線":"更新 "+DateTime.Now.ToString("HH:mm:ss");
-            status.Text="介面預覽 · 範例讀值，未控制風扇。\r\n轉速為 BIOS 等級估計；ACPI 熱區並非 CPU 核心溫度。快捷鍵 Ctrl+Alt+Q 切換安靜、Ctrl+Alt+↑/↓ 調整螢幕亮度。";
-            Log("控制面板已開啟。");if(!locked){Log("管理員連線完成，開始監看。");Log("啟用安靜模式，目標約 1800 RPM。");}
-            if(previewScene=="controls"||previewScene=="boost"||previewScene=="hot"||previewScene=="curve")ShowPage(1);if(previewScene=="protection")ShowPage(2);
+            refreshed.Text=locked?"還沒有資料":"更新於 "+DateTime.Now.ToString("HH:mm:ss");
+            status.Text="這是預覽畫面，數字是範例，沒有控制風扇。";
+            Log("控制中心已打開。");if(!locked){Log("已開始安靜，風扇會慢慢降到約 1800 轉。");Log("溫度升高（主機 66°C、顯示卡 52°C），風扇稍微加快到約 2200 轉。");Log("已降溫，風扇降回約 1800 轉。");}
+            if(previewScene=="controls"||previewScene=="boost"||previewScene=="hot"||previewScene=="curve")ShowPage(1);if(previewScene=="protection")ShowPage(2);if(previewScene=="details")ShowPage(4);
             if(previewScene=="display")
             {
-                ShowDisplays(new List<DisplayTarget>{new PreviewDisplay("內建螢幕","筆電面板 · Windows 亮度",true,100),new PreviewDisplay("VZ249HG","外接螢幕 · DDC/CI",false,65)});
-                displayNote.Text="介面預覽 · 範例螢幕，未調整亮度。"; ShowPage(3);
+                ShowDisplays(new List<DisplayTarget>{new PreviewDisplay("內建螢幕","筆電螢幕",true,100),new PreviewDisplay("VZ249HG","外接螢幕",false,65)});
+                displayNote.Text="這是預覽畫面，沒有調整亮度。"; ShowPage(3);
             }
         }
     }

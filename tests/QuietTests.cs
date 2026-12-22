@@ -246,6 +246,36 @@ static class QuietTests
             if (device.AppliedLevel != 22) throw new Exception("Cool preset must raise to 2200 RPM after 6s at 61°C");
             Console.WriteLine("PASS: Silent, Balanced, and Cool curve presets step speeds at their configured temperatures");
 
+            // Real log, 2026-12-12: the user chose automatic and quiet mode came back one second later.
+            clock = 0; device = new FirmwareSimulator();
+            session = new QuietSession(device, new RecoverySimulator(), () => clock) { AutoQuiet = true };
+            session.Enable(18); clock = 10; session.ChooseAutomatic("test");
+            for (clock = 12; clock <= 1200; clock += 2) session.Poll();
+            if (session.Mode != CoolingMode.Automatic || device.QuietApplied || session.WaitingToResume) throw new Exception("Choosing automatic must stay automatic");
+            session.Enable(18);
+            if (session.Mode != CoolingMode.Quiet || session.StayAutomatic) throw new Exception("Choosing quiet again must work");
+            device.Sample = new FanSample(91, 47, 10, 8, 18, 18); clock += 2; session.Poll();
+            if (!session.WaitingToResume) throw new Exception("After overheating, quiet must still be waiting to come back");
+            session.ChooseAutomatic("test"); device.Sample = new FanSample(54, 47, 10, 8, 18, 18); clock += 2; session.Poll();
+            if (session.Mode != CoolingMode.Automatic) throw new Exception("Choosing automatic while waiting must cancel the return to quiet");
+            Console.WriteLine("PASS: choosing automatic stays automatic for 20 minutes and cancels a pending return to quiet");
+
+            // The home page sentence for every mode, temperature and fan speed: plain words, short, never empty.
+            int sentences = 0; System.Collections.Generic.HashSet<string> headlines = new System.Collections.Generic.HashSet<string>();
+            foreach (double z in new double[] { 45, 65, 72, 81, 86, 95 }) foreach (double g in new double[] { 40, 66, 74, 80 }) foreach (int fan in new[] { 0, 18, 26, 32, 40, 50 })
+                foreach (CoolingMode mode in new[] { CoolingMode.Automatic, CoolingMode.Quiet, CoolingMode.RecoveryFailed }) foreach (int target in new[] { 18, 25, 42, 50 }) foreach (bool waiting in new[] { false, true })
+                {
+                    FanSample s = new FanSample(z, g, 10, 8, fan, fan);
+                    int running = FanLevels.IsBoost(target) ? target : Math.Max(target, FanLevels.CurveFloor(z, g));
+                    PlainStatus plain = PlainStatus.Describe(true, s, mode, mode == CoolingMode.Quiet ? target : 0, mode == CoolingMode.Quiet ? running : 0, mode == CoolingMode.Automatic && waiting, "");
+                    if (plain.Headline.Length == 0 || plain.Detail.Length == 0 || plain.Headline.Length > 12 || Words.Jargon(plain.Headline + plain.Detail) != null) throw new Exception("Bad sentence: " + plain.Headline + " / " + plain.Detail);
+                    if (z >= 81 && plain.Headline.Contains("溫度正常")) throw new Exception("81°C or more must never be called normal");
+                    if (fan >= 40 && plain.Headline.Contains("安靜，")) throw new Exception("4000 RPM must never be called quiet");
+                    headlines.Add(plain.Headline); sentences++;
+                }
+            if (PlainStatus.Describe(true, new FanSample(54, 47, 10, 8, 18, 18), CoolingMode.Quiet, 18, 18, false, "").Headline != "現在很安靜，溫度正常") throw new Exception("The everyday case must read naturally");
+            if (PlainStatus.Describe(false, null, CoolingMode.Automatic, 0, 0, false, "").Headline != "還不能控制風扇") throw new Exception("Missing permission must be explained first");
+            Console.WriteLine("PASS: " + sentences + " combinations give a short plain sentence (" + headlines.Count + " different ones)");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -35,7 +35,7 @@ namespace VictusQuiet
         IntPtr handle;
         public DdcDisplay(IntPtr handle, string name)
         {
-            this.handle = handle; Name = name; Kind = "外接螢幕 · DDC/CI";
+            this.handle = handle; Name = name; Kind = "外接螢幕";
         }
         public bool Read()
         {
@@ -57,7 +57,7 @@ namespace VictusQuiet
                 if (handle != IntPtr.Zero && SetMonitorBrightness(handle, (uint)raw)) { Current = raw; return; }
                 Thread.Sleep(50);
             }
-            throw new InvalidOperationException("螢幕沒有回應，請確認螢幕選單已開啟 DDC/CI，或按「重新偵測」。");
+            throw new InvalidOperationException("螢幕沒有回應。請到螢幕自己的選單打開「DDC/CI」，再按「重新偵測」。");
         }
         public override void Dispose()
         {
@@ -71,7 +71,7 @@ namespace VictusQuiet
         readonly string instance;
         public WmiDisplay(string instance, string name, int current)
         {
-            this.instance = instance; Name = name; Kind = "筆電面板 · Windows 亮度"; Internal = true;
+            this.instance = instance; Name = name; Kind = "筆電螢幕"; Internal = true;
             Minimum = 0; Maximum = 100; Current = current;
         }
         public override bool Refresh()
