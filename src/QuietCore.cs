@@ -118,7 +118,7 @@ namespace VictusQuiet
         readonly IQuietDevice device;
         readonly IRecoveryGuard recovery;
         readonly Func<double> seconds;
-        double began, lastWrite, levelSince;
+        double began, lastWrite, levelSince, lastPulse;
         double hotSince = -1, curveRiseSince = -1, topRiseSince = -1, coolSince = -1;
         readonly RecentAverage recent = new RecentAverage(FanLevels.AverageSeconds);
         int thermalFloor;
@@ -174,7 +174,7 @@ namespace VictusQuiet
                 device.ApplyLevel(write);
                 TargetLevel = level; Level = write; thermalFloor = floor; Mode = CoolingMode.Quiet; Round = 1;
                 autoResumeLevel = boost ? 0 : level; StayAutomatic = false;
-                began = lastWrite = levelSince = seconds();
+                began = lastWrite = levelSince = lastPulse = seconds();
                 hotSince = curveRiseSince = topRiseSince = coolSince = -1;
                 recent.Clear(); recent.Add(began, FanLevels.EffectiveTemp(Latest.ZoneC, Latest.GpuC));
                 Status = boost
@@ -215,6 +215,17 @@ namespace VictusQuiet
             }
         }
 
+        // True when manual control ended because the independent guard acted (or stopped working).
+        bool FollowGuard()
+        {
+            bool taken;
+            try { taken = NeedsRecovery && recovery.WasRecovered; }
+            catch (Exception) { Restore("保護程式中斷，已交回筆電自動管理。"); return true; }
+            // Hand back once more from here: a write already on its way could have followed the guard's.
+            if (taken) Restore("讀溫度卡住約 " + Math.Max(0, seconds() - lastPulse).ToString("0") + " 秒，保護程式先把風扇交回筆電了。", AutoQuiet);
+            return taken;
+        }
+
         // Decides the lowest speed the recent temperatures allow (thermalFloor).
         void UpdateCurve(double now, double effective, double average)
         {
@@ -245,16 +256,7 @@ namespace VictusQuiet
 
         public void Poll()
         {
-            bool externalRestore = false;
-            try { if (NeedsRecovery) externalRestore = recovery.WasRecovered; }
-            catch (Exception) { Restore("保護程式中斷，已交回筆電自動管理。"); return; }
-            if (externalRestore)
-            {
-                NeedsRecovery = false;
-                Mode = CoolingMode.Automatic; TargetLevel = 0; Level = 0;
-                recovery.Complete();
-                Status = "保護程式先把風扇交回筆電了。";
-            }
+            FollowGuard();
             try { Latest = device.Read(); }
             catch (Exception error)
             {
@@ -263,6 +265,8 @@ namespace VictusQuiet
                 else Status = "讀取溫度失敗：" + error.Message;
                 return;
             }
+            // The guard may have taken over while this reading was stuck: never write a speed after that.
+            if (FollowGuard()) return;
             if (NeedsRecovery && (Latest == null || !Latest.Valid))
             { Restore("溫度讀值不正常，已交回筆電自動管理。"); return; }
             if (Mode != CoolingMode.Quiet)
@@ -302,7 +306,7 @@ namespace VictusQuiet
                     {
                         recovery.Arm(FanLevels.LowSpeedSeconds + 7);
                         device.ApplyLevel(Level);
-                        began = lastWrite = now; Round++;
+                        began = lastWrite = lastPulse = now; Round++;
                     }
                     catch (Exception) { Restore("風扇設定沒有成功，已交回筆電自動管理。"); }
                     return;
@@ -329,7 +333,7 @@ namespace VictusQuiet
             try
             {
                 if (seconds() - lastWrite >= 30) { device.ApplyLevel(Level); lastWrite = seconds(); }
-                recovery.Pulse();
+                recovery.Pulse(); lastPulse = seconds();
             }
             catch (Exception) { Restore("風扇控制中斷，已交回筆電自動管理。"); }
         }

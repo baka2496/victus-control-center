@@ -8,6 +8,8 @@ using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -84,6 +86,34 @@ namespace VictusQuiet
         const string TaskName = "VictusControlCenter_AutoStart";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunValue = "VictusControlCenter";
+        // Windows' own defaults are wrong for a fan controller: low priority, closed after 72 hours,
+        // not started on battery and closed when the charger is unplugged. All four are set here.
+        public static string Definition(string exePath, string userSid)
+        {
+            return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+                + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
+                + "<Principals><Principal id=\"Author\"><UserId>" + SecurityElement.Escape(userSid) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
+                + "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+                + "<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>"
+                + "<Actions Context=\"Author\"><Exec><Command>\"" + SecurityElement.Escape(exePath) + "\"</Command><Arguments>--tray</Arguments></Exec></Actions></Task>";
+        }
+        // True for a task made by an older version for this same program, which still has those defaults.
+        public static bool NeedsRepair(string taskXml, string exePath)
+        {
+            if (String.IsNullOrEmpty(taskXml) || taskXml.Replace("&apos;", "'").Replace("&amp;", "&").IndexOf(exePath, StringComparison.OrdinalIgnoreCase) < 0) return false;
+            foreach (string wanted in new[] { "<Priority>4</Priority>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" })
+                if (taskXml.IndexOf(wanted, StringComparison.Ordinal) < 0) return true;
+            return false;
+        }
+        public static bool RepairIfOld(string exePath)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", "/Query /XML /TN \"" + TaskName + "\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            string xml;
+            using (Process p = Process.Start(psi)) { xml = p.StandardOutput.ReadToEnd(); p.WaitForExit(5000); if (p.ExitCode != 0) return false; }
+            if (!NeedsRepair(xml, exePath)) return false;
+            SetEnabled(true, exePath); return true;
+        }
         public static bool IsTaskEnabled()
         {
             try
@@ -110,15 +140,20 @@ namespace VictusQuiet
             {
                 if (Program.IsAdmin())
                 {
-                    string args = "/Create /F /RL HIGHEST /SC ONLOGON /TN \"" + TaskName + "\" /TR \"\\\"" + exePath + "\\\" --tray\"";
-                    ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", args)
-                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                    using (Process p = Process.Start(psi))
+                    string file = Path.Combine(Path.GetTempPath(), "VictusControlCenter-" + Guid.NewGuid().ToString("N") + ".xml");
+                    try
                     {
-                        string err = p.StandardError.ReadToEnd();
-                        p.WaitForExit(5000);
-                        if (p.ExitCode != 0) throw new InvalidOperationException("無法設定開機自動啟動：" + err.Trim());
+                        using (WindowsIdentity me = WindowsIdentity.GetCurrent()) File.WriteAllText(file, Definition(exePath, me.User.Value), Encoding.Unicode);
+                        ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", "/Create /F /TN \"" + TaskName + "\" /XML \"" + file + "\"")
+                        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                        using (Process p = Process.Start(psi))
+                        {
+                            string err = p.StandardError.ReadToEnd();
+                            p.WaitForExit(5000);
+                            if (p.ExitCode != 0) throw new InvalidOperationException("無法設定開機自動啟動：" + err.Trim());
+                        }
                     }
+                    finally { try { File.Delete(file); } catch (Exception) { } }
                     // Remove HKCU Run fallback so it doesn't launch twice
                     try { using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (key != null) key.DeleteValue(RunValue, false); } catch (Exception) { }
                 }
@@ -1332,6 +1367,7 @@ namespace VictusQuiet
                     if (this.startInTray) BeginInvoke(new Action(MinimizeToTray));
                     return;
                 }
+                bool repaired = false;
                 await Run(delegate
                 {
                     // Enable auto-start at logon (UAC-free) by default when running as Administrator for the first time
@@ -1354,6 +1390,7 @@ namespace VictusQuiet
                         }
                         catch (Exception) { }
                     }
+                    else { try { repaired = AutoStartTask.RepairIfOld(Application.ExecutablePath); } catch (Exception) { } }
                     device=new HpQuietDevice();
                     guard=new ProcessRecoveryGuard();
                     session=new QuietSession(device,guard,()=>HpQuietDevice.Seconds) { AutoQuiet = settings.AutoQuiet, Preset = settings.Preset };
@@ -1364,6 +1401,7 @@ namespace VictusQuiet
                         try { session.Enable(startupLevel); } catch(Exception) { }
                     }
                 });
+                if (repaired) Log("已修正開機自動啟動：不再被放到低優先，也不會在三天後或拔掉電源時被關掉。");
                 timer.Start();
                 if (this.startInTray) BeginInvoke(new Action(MinimizeToTray));
             };

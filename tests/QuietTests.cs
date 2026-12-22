@@ -8,7 +8,8 @@ sealed class FirmwareSimulator : IQuietDevice
     public int AppliedLevel;
     public bool FailRead;
     public bool FailRestore;
-    public FanSample Read() { if (FailRead) throw new Exception("Sensor unavailable"); return Sample; }
+    public Action DuringRead;
+    public FanSample Read() { if (DuringRead != null) DuringRead(); if (FailRead) throw new Exception("Sensor unavailable"); return Sample; }
     public readonly System.Collections.Generic.List<int> Writes = new System.Collections.Generic.List<int>();
     public void ApplyLevel(int level) { QuietApplied = true; AppliedLevel = level; Writes.Add(level); }
     public void RestoreAutomatic() { if (FailRestore) throw new Exception("Firmware refused restoration"); QuietApplied = false; AppliedLevel = 0; }
@@ -200,6 +201,21 @@ static class QuietTests
             if (session.NeedsRecovery || session.Mode != CoolingMode.Automatic)
                 throw new Exception("An independent recovery must end quiet mode");
             Console.WriteLine("PASS: independent recovery ends the low-speed session");
+
+            // Real log, 2026-12-21 22:02:52: a reading got stuck, the guard handed the fans back meanwhile, and the
+            // finished reading then still wrote a low speed. The last word must always be automatic.
+            foreach (double stuck in new double[] { 12, 301 })   // an ordinary poll, and one that would renew the round
+            {
+                clock = 0; device = new FirmwareSimulator(); recovery = new RecoverySimulator(); RecoverySimulator acting = recovery; FirmwareSimulator fans = device;
+                session = new QuietSession(device, recovery, () => clock) { AutoQuiet = true };
+                session.Enable(); device.Sample = new FanSample(80, 47, 10, 8, 18, 18); device.Writes.Clear();
+                device.DuringRead = delegate { clock = stuck; acting.WasRecovered = true; fans.QuietApplied = false; fans.AppliedLevel = 0; };
+                session.Poll(); device.DuringRead = null;
+                if (device.Writes.Count > 0 || device.QuietApplied || session.NeedsRecovery || session.Mode != CoolingMode.Automatic) throw new Exception("A late reading must not write a speed after the guard acted");
+                if (!session.Status.Contains("卡住約 " + stuck + " 秒")) throw new Exception("The log must say how long the reading was stuck: " + session.Status);
+                if (!session.WaitingToResume) throw new Exception("Quiet must come back by itself after a guard hand-back");
+            }
+            Console.WriteLine("PASS: a reading that finishes after the guard acted never writes a speed, and the log says how long it was stuck");
             clock = 0;
             device = new FirmwareSimulator();
             session = new QuietSession(device, new RecoverySimulator(), () => clock);

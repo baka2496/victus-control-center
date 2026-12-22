@@ -26,6 +26,11 @@ $uiManifest = Join-Path $sourceDirectory 'app.manifest'
 $uiIcon = Join-Path $PSScriptRoot 'assets\app.ico'
 & $compiler /nologo /utf8output /codepage:65001 /warnaserror+ /target:exe /platform:x64 /main:UiTests /r:System.dll /r:System.Core.dll /r:System.Management.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "/win32manifest:$uiManifest" "/win32icon:$uiIcon" "/out:$uiTests" $uiSources (Join-Path $PSScriptRoot 'tests\UiTests.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Page tests failed to compile.' }
+$startupTests = Join-Path $testDirectory 'Startup.Tests.exe'
+& $compiler /nologo /utf8output /codepage:65001 /warnaserror+ /target:exe /platform:x64 /main:StartupTests /r:System.dll /r:System.Core.dll /r:System.Management.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "/out:$startupTests" $uiSources (Join-Path $PSScriptRoot 'tests\StartupTests.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Start-up tests failed to compile.' }
+& $startupTests
+if ($LASTEXITCODE -ne 0) { throw 'Start-up tests failed.' }
 $uiRuns = foreach ($part in 1..3) {
     $log = Join-Path $testDirectory "ui-$part.txt"
     $process = Start-Process -FilePath $uiTests -ArgumentList "`"$sourceDirectory`" - $part/3" -NoNewWindow -PassThru -RedirectStandardOutput $log
@@ -39,4 +44,4 @@ foreach ($run in $uiRuns) {
     Get-Content -LiteralPath $run.Log
 }
 if ($uiFailed) { throw 'Page tests failed.' }
-Write-Output 'All control, display, icon and page tests passed. No fan or brightness commands were sent.'
+Write-Output 'All control, start-up, display, icon and page tests passed. No fan or brightness commands were sent.'
