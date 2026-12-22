@@ -106,6 +106,10 @@ static class QuietTests
             if (device.AppliedLevel != FanLevels.LowCeiling) throw new Exception("After heat the fans must hold for 60 seconds");
             Feed(session, device, ref clock, 56, 120);
             if (device.AppliedLevel != 18) throw new Exception("The hold must end");
+            Feed(session, device, ref clock, 50, 200); device.Writes.Clear();
+            Feed(session, device, ref clock, 80, 280);
+            foreach (int written in device.Writes) if (written != 18 && written != FanLevels.LowCeiling) throw new Exception("Lasting heat must not dip to " + written);
+            if (device.Writes.LastIndexOf(18) > device.Writes.IndexOf(FanLevels.LowCeiling)) throw new Exception("Lasting heat must keep the fans up");
             Console.WriteLine("PASS: lasting warmth steps the fans up, 78°C+ still answers in 6 seconds, slowing down waits 60 seconds");
 
             // The user's complaint: the fans kept changing (34 times an hour in the real log, 2026-12-12 to 12-23).
